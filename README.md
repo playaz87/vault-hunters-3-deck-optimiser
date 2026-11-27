@@ -67,7 +67,10 @@ The panel shows:
   type in the pack's `config/the_vault/card/decks.json`, shown in blue, so you
   can see how your cards would do in a shape you do not own. Previews have no
   cores, and deck types the config marks as unobtainable are left out.
-  Cards sitting in your other decks count as available.
+  Cards sitting in your other decks are left out unless you switch on
+  **Cards from my other decks** (under Required cards, when you have more
+  than one deck). Apply cannot take cards out of another deck, so a layout
+  that uses them has Apply greyed out, and those cards' tooltips say so.
 - **Layouts by weighted score**: the current deck and up to five suggestions
   that beat it, with the score gain and how many slots differ. Click one to
   view it. Layouts that score exactly the same as one shown, or as your deck
@@ -222,7 +225,8 @@ core's resource cards are kept by its target (see
 Settings are saved in `config/vhdeckoptimizer.json`: `weights`, `caps`,
 `defaultWeight`, `iterations` and `restarts` (a full search), `quickIterations`
 (the quick pass), `threads` (0 = every processor core but two) and
-`aimForBounty` (the Bounty target's on/off). `restarts` 0 means one run per
+`aimForBounty` (the Bounty target's on/off) and `useOtherDecks` (cards from
+your other decks, off by default). `restarts` 0 means one run per
 thread, at least 6.
 
 ## Building

@@ -437,10 +437,12 @@ public final class VaultAdapter {
 
     /**
      * Copies everything needed out of the live game objects. Call on the client
-     * thread. The cards inside every other real deck in "all" are offered as
-     * spare cards too. Returns null when the chosen deck cannot be read.
+     * thread. With useOtherDecks, the cards inside every other real deck in
+     * "all" are offered as spare cards too (marked as borrowed: Apply cannot
+     * take cards out of another deck). Returns null when the chosen deck
+     * cannot be read.
      */
-    public static DeckProblem capture(DeckChoice choice, List<DeckChoice> all, List<Sourced> spareCards) {
+    public static DeckProblem capture(DeckChoice choice, List<DeckChoice> all, List<Sourced> spareCards, boolean useOtherDecks) {
         CardDeck live = buildDeck(choice);
         if (live == null || live.getSlots().isEmpty()) {
             return null;
@@ -462,7 +464,7 @@ public final class VaultAdapter {
         for (BountyDeckModifier bounty : live.getModifiersOfType(BountyDeckModifier.class)) {
             problem.resourceMinimum = Math.max(problem.resourceMinimum, resourcesNeeded(bounty));
         }
-        for (DeckChoice other : all) {
+        for (DeckChoice other : useOtherDecks ? all : List.<DeckChoice>of()) {
             // Core trials are copies of a real deck: their cards are that deck's cards, counted once.
             if (other.isPreview() || other.isCoreTrial() || other.source() == choice.source()) {
                 continue;
@@ -471,7 +473,10 @@ public final class VaultAdapter {
             if (otherDeck != null) {
                 for (Card card : otherDeck.getCards().values()) {
                     if (card != null && !card.getEntries().isEmpty()) {
-                        problem.addCard(CardItem.create(card), other.label());
+                        int kind = problem.addCard(CardItem.create(card), other.label());
+                        if (kind >= 0) {
+                            problem.kinds.get(kind).borrowed++;
+                        }
                     }
                 }
             }
@@ -778,6 +783,8 @@ public final class VaultAdapter {
         final boolean resource;
         final Map<String, Integer> sources = new LinkedHashMap<>();
         int count;
+        /** Copies of count that sit in another of the player's decks. */
+        int borrowed;
 
         Kind(ItemStack stack, CompoundTag key, boolean arcane, boolean resource) {
             this.stack = stack;
@@ -910,6 +917,31 @@ public final class VaultAdapter {
         /** The choice this problem was captured from. */
         public DeckChoice choice() {
             return this.choice;
+        }
+
+        /**
+         * How many cards of the layout would have to come out of another of the
+         * player's decks: copies beyond those in this deck, the binder and the
+         * inventory. Apply cannot move those.
+         */
+        public int borrowedNeeded(int[] layout) {
+            int[] used = new int[this.kinds.size()];
+            for (int kind : layout) {
+                if (kind >= 0) {
+                    used[kind]++;
+                }
+            }
+            int borrowed = 0;
+            for (int kind = 0; kind < used.length; kind++) {
+                Kind k = this.kinds.get(kind);
+                borrowed += Math.max(0, used[kind] - (k.count - k.borrowed));
+            }
+            return borrowed;
+        }
+
+        /** Whether some copies of this kind sit in another of the player's decks. */
+        public boolean kindBorrowed(int kind) {
+            return this.kinds.get(kind).borrowed > 0;
         }
 
         /** For example "Deck x1, Binder p.3 x2". */

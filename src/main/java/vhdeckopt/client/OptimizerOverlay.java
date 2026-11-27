@@ -561,7 +561,8 @@ final class OptimizerOverlay {
         if (this.problem != null && this.searchDone() && !this.applying && this.selected > 0 && this.selected < this.views.size()) {
             View target = this.views.get(this.selected);
             VaultAdapter.DeckChoice chosen = this.problem.choice();
-            boolean possible = this.problem.inBinder() && this.serverHasMod();
+            int borrowed = this.problem.borrowedNeeded(target.layout);
+            boolean possible = this.problem.inBinder() && this.serverHasMod() && borrowed == 0;
             String label = !possible ? "Apply" : this.applyArmed ? "Confirm: move " + target.changes + " slots" : "Apply #" + this.selected;
             int applyW = Math.max(60, font.width(label) + 12);
             if (inside(mouseX, mouseY, barX, BAR_Y, applyW, 14)) {
@@ -572,6 +573,10 @@ final class OptimizerOverlay {
                     : !this.problem.inBinder()
                     ? List.of(new TextComponent("Only the deck in the binder's deck slot can be rearranged."),
                         new TextComponent("§7Put this deck in that slot and press Best again."))
+                    : borrowed > 0
+                    ? List.of(new TextComponent("This layout uses " + borrowed + (borrowed == 1 ? " card" : " cards") + " from your other decks."),
+                        new TextComponent("§7Apply cannot take cards out of another deck. Move them"),
+                        new TextComponent("§7into the binder first, then press Best again."))
                     : !this.serverHasMod()
                     ? List.of(new TextComponent("The server does not have this mod installed."),
                         new TextComponent("§7Move the cards by hand, or add the mod to the server."))
@@ -735,6 +740,9 @@ final class OptimizerOverlay {
                 if (kind >= 0) {
                     tooltip.addAll(screen.getTooltipFromItem(this.problem.kindStack(kind)));
                     tooltip.add(new TextComponent("§8Found in: " + this.problem.kindSources(kind)));
+                    if (this.problem.kindBorrowed(kind)) {
+                        tooltip.add(new TextComponent("§6Some copies are in your other decks: Apply cannot move those."));
+                    }
                     tooltip.add(new TextComponent(required ? "§6Required. Click to stop requiring it." : "§7Click to require this card in every layout."));
                 } else {
                     tooltip.add(new TextComponent(this.problem.slotArcane(slot) ? "Empty arcane slot" : "Empty slot"));
@@ -870,8 +878,39 @@ final class OptimizerOverlay {
             });
             y += ROW + 3;
         }
+        // Cards inside the player's other decks: off by default, since Apply cannot move them.
+        if (this.ownDeckCount() > 1) {
+            boolean on = this.weights.useOtherDecks;
+            String label = "Cards from my other decks";
+            font.draw(pose, label, x, y + 1, on ? WHITE : GREY);
+            int toggleX = x + font.width(label) + 4;
+            if (inside(mouseX, mouseY, x, y, LEFT_W, ROW)) {
+                tooltip = List.of(new TextComponent("Let layouts use the cards in your other decks"),
+                    new TextComponent("§7(the equipped one, or decks in your inventory)."),
+                    new TextComponent("§7Off by default: Apply cannot take cards out of"),
+                    new TextComponent("§7another deck, so you would move them by hand."),
+                    new TextComponent("§7Switching reads every deck again."));
+            }
+            this.button(pose, toggleX, y, 22, on ? "on" : "off", mouseX, mouseY, () -> {
+                this.weights.useOtherDecks = !this.weights.useOtherDecks;
+                this.weights.save(this.configFile);
+                this.start(this.menu);
+            });
+            y += ROW + 3;
+        }
         this.requiredBottom = y;
         return tooltip;
+    }
+
+    /** How many of the player's own decks are on offer (binder, equipped, inventory). */
+    private int ownDeckCount() {
+        int n = 0;
+        for (VaultAdapter.DeckChoice choice : this.choices) {
+            if (!choice.isPreview() && !choice.isCoreTrial()) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** The attribute table: name, weight (- typed +), cap (typed), and totals. Returns a tooltip or null. */
