@@ -943,25 +943,31 @@ final class OptimizerOverlay {
         String quick = "Quick pass " + queue.quickDoneCount() + "/" + decks.size() + (queue.quickPassDone() ? " in " : ", ")
             + seconds(queue.quickPassNanos()) + (queue.quickPassDone() ? "" : " so far");
         String full = "Your decks in full " + queue.ownFullDoneCount() + "/" + queue.ownCount();
-        String threads = queue.threadCount() + (queue.threadCount() == 1 ? " thread" : " threads");
+        String threads = queue.threadCount() + (queue.threadCount() == 1 ? " thread, " : " threads, ") + queue.runCount() + " runs per full search";
         String read = "Read " + queue.capturedCount() + "/" + decks.size() + " (" + seconds(queue.captureNanos()) + ")";
         font.draw(pose, font.plainSubstrByWidth(read + "  ·  " + quick + "  ·  " + full + "  ·  " + threads, width - 8 - tableX - 54),
             tableX + 54, TOP, GREY);
 
-        int nameW = Math.max(80, width - 8 - tableX - 4 * 52);
+        int nameW = Math.max(80, width - 8 - tableX - 5 * 52);
         int bestX = tableX + nameW + 4;
         int gainX = bestX + 52;
-        int quickX = gainX + 52;
+        int agreeX = gainX + 52;
+        int quickX = agreeX + 52;
         int fullX = quickX + 52;
         int headY = TOP + ROW + 1;
         font.draw(pose, "Deck", tableX, headY, YELLOW);
         font.draw(pose, "Best", bestX, headY, YELLOW);
         font.draw(pose, "vs yours", gainX, headY, YELLOW);
+        font.draw(pose, "Agreed", agreeX, headY, YELLOW);
         font.draw(pose, "Quick", quickX, headY, YELLOW);
         font.draw(pose, "Full", fullX, headY, YELLOW);
         if (inside(mouseX, mouseY, gainX, headY - 1, 52, ROW)) {
             tooltip = List.of(new TextComponent("Best score found minus your deck's score as it is"),
                 new TextComponent("§7Compared with " + (reference == null ? "nothing yet" : reference.choice.label())));
+        } else if (inside(mouseX, mouseY, agreeX, headY - 1, 52, ROW)) {
+            tooltip = List.of(new TextComponent("Runs of the full search that ended on the best score"),
+                new TextComponent("§7Most runs agreeing: the best is very likely as good"),
+                new TextComponent("§7as it gets. Scattered: longer runs might find better."));
         } else if (inside(mouseX, mouseY, quickX, headY - 1, 104, ROW)) {
             tooltip = List.of(new TextComponent("How long each search took"),
                 new TextComponent("§7Quick: one short run, for every deck."),
@@ -998,6 +1004,9 @@ final class OptimizerOverlay {
                     gain > Shortlist.EPSILON ? (isRough ? 0x60A060 : GREEN) : gain < -Shortlist.EPSILON ? (isRough ? 0xA06060 : RED) : GREY);
             } else {
                 font.draw(pose, deck.captured() ? "..." : "reading", bestX, ry, GREY);
+            }
+            if (deck.full != null && deck.fullRuns > 0) {
+                font.draw(pose, deck.fullAgree + "/" + deck.fullRuns, agreeX, ry, GREY);
             }
             if (deck.quick != null) {
                 font.draw(pose, millis(deck.quickNanos), quickX, ry, GREY);

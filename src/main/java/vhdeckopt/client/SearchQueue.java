@@ -58,6 +58,9 @@ final class SearchQueue {
         volatile List<Annealer.Result> full;
         volatile long quickNanos;
         volatile long fullNanos;
+        /** Runs of the full search that ended on the best score, out of fullRuns. */
+        volatile int fullAgree;
+        volatile int fullRuns;
         /** Results of this search generation; bumped when results change, so the panel knows to redraw. */
         volatile int version;
 
@@ -123,7 +126,7 @@ final class SearchQueue {
         this.choices = choices;
         this.spare = spare;
         this.iterations = weights.iterations;
-        this.restarts = weights.restarts;
+        this.restarts = weights.restartCount();
         this.quickIterations = weights.quickIterations;
         for (int i = 0; i < choices.size(); i++) {
             this.decks.add(new Deck(i, choices.get(i)));
@@ -139,6 +142,11 @@ final class SearchQueue {
 
     int threadCount() {
         return this.threads.size();
+    }
+
+    /** Runs per full search. */
+    int runCount() {
+        return this.restarts;
     }
 
     List<Deck> decks() {
@@ -502,13 +510,17 @@ final class SearchQueue {
         if (toMerge != null) {
             // Merging scores the results, so it runs on this thread's own evaluator, outside the lock.
             List<Annealer.Result> fullResults;
+            int agree = 0;
             try {
                 fullResults = Annealer.merge(unit.problem, toMerge);
+                agree = Annealer.agreeing(toMerge, fullResults);
             } catch (Throwable t) {
                 fullResults = List.of();
             }
             synchronized (this) {
                 if (unit.generation == this.generation) {
+                    deck.fullAgree = agree;
+                    deck.fullRuns = toMerge.size();
                     deck.full = fullResults;
                     deck.fullNanos = System.nanoTime() - deck.fullStart;
                     deck.version++;

@@ -148,6 +148,33 @@ public final class Annealer {
         return out;
     }
 
+    /**
+     * How many runs ended on a layout scoring the same as the best one found
+     * (within 1e-6). raw: the results of the runs; merged: the same after
+     * {@link #merge}, best first. Many runs agreeing means the search is sure.
+     */
+    public static int agreeing(List<Result> raw, List<Result> merged) {
+        if (merged.isEmpty()) {
+            return 0;
+        }
+        double best = merged.get(0).score;
+        int agree = 0;
+        for (Result run : raw) {
+            if (run == null) {
+                continue;
+            }
+            for (Result found : merged) {
+                if (Arrays.equals(found.layout, run.layout)) {
+                    if (Math.abs(found.score - best) <= 1.0e-6) {
+                        agree++;
+                    }
+                    break;
+                }
+            }
+        }
+        return agree;
+    }
+
     private void start(int[] from) {
         this.layout = from;
         this.left = new int[this.kinds];

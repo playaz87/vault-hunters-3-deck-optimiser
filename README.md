@@ -88,16 +88,18 @@ The panel shows:
   cores) for the current deck beside the selected layout, exactly as the game
   writes it.
 - **All decks**: every deck on offer with the best score found, the gain over
-  your equipped deck as it is, and how long its searches took. A `~` marks a
-  rough number from the quick pass. Click a deck to open it.
+  your equipped deck as it is, how many runs of its full search agreed on
+  that best score, and how long its searches took. A `~` marks a rough number
+  from the quick pass. Click a deck to open it.
 
 ## Searching
 
 Every deck is searched in the background, on several threads, while the panel
 is open:
 
-1. The deck on screen gets a full search first (all its runs, spread over the
-   threads). Opening another deck moves it to the front.
+1. The deck on screen gets a full search first: one run per thread (at least
+   6), each from a different starting layout, all at once. Opening another
+   deck moves it to the front.
 2. Then a quick pass gives every deck a rough result: one short run each.
 3. Then your own decks (binder, equipped, inventory) get full searches.
    Previews and core trials get one when you open them.
@@ -106,6 +108,10 @@ Results are kept, so switching back to a searched deck is instant. Changing a
 weight, cap or required card marks the results out of date: press **Re-run**
 to search everything again. The search leaves two processor cores for the game
 by default.
+
+If most runs of a full search end on the same best score ("15/22" under
+**Agreed**), longer runs are very unlikely to find better. Scattered runs
+mean `iterations` could be raised for that deck.
 
 An empty slot is filled whenever a card can go in for free (for example an
 arcane card in an arcane slot that nothing else can use), but a card is never
