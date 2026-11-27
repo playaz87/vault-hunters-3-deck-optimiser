@@ -32,6 +32,18 @@ public final class Weights {
     public int iterations = 20000;
     /** Independent runs; each can contribute one layout to the list. */
     public int restarts = 6;
+    /** Annealing steps for the quick first pass over every deck (one run each). */
+    public int quickIterations = 2000;
+    /** Search threads. 0 means automatic: every processor core but two, at least one. */
+    public int threads = 0;
+
+    /** How many search threads to use. */
+    public int threadCount() {
+        if (this.threads > 0) {
+            return this.threads;
+        }
+        return Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
+    }
 
     public double get(String attribute) {
         Double weight = this.weights.get(attribute);
@@ -72,6 +84,8 @@ public final class Weights {
                     }
                     loaded.iterations = Math.max(100, loaded.iterations);
                     loaded.restarts = Math.max(1, loaded.restarts);
+                    loaded.quickIterations = Math.max(100, loaded.quickIterations);
+                    loaded.threads = Math.max(0, loaded.threads);
                     return loaded;
                 }
             } catch (Exception e) {

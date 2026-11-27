@@ -55,9 +55,10 @@ allowed there.
 
 The panel shows:
 
-- **Buttons** along the top: **Re-run**, **Rescan** (read the decks and cards
-  again), **Deck stats** / **Weights** (switch the right-hand side) and
-  **Close** (or press Escape).
+- **Buttons** along the top: **Re-run** (search again with changed settings),
+  **Deck stats** / **Weights** (switch the right-hand side), **All decks**
+  (every deck with its results) and **Close** (or press Escape). Pressing
+  **Best** again reads everything afresh.
 - **Deck picker**: `<` `>` (or scroll over it) switches which deck is being
   optimized. Your own decks come first: the one in the binder, the one
   equipped, and any in your inventory. Each is followed, in green, by a trial
@@ -67,8 +68,12 @@ The panel shows:
   can see how your cards would do in a shape you do not own. Previews have no
   cores, and deck types the config marks as unobtainable are left out.
   Cards sitting in your other decks count as available.
-- **Layouts by weighted score**: the current deck and up to five suggestions,
-  with the score gain and how many slots differ. Click one to view it.
+- **Layouts by weighted score**: the current deck and up to five suggestions
+  that beat it, with the score gain and how many slots differ. Click one to
+  view it. Layouts that score exactly the same as one shown, or as your deck
+  (such as its mirror image), are hidden and counted; of equal layouts the one
+  needing the fewest moves is shown. If nothing beats your deck, the panel
+  says so.
 - **Required cards**: cards every suggestion must hold (see
   [Required cards](#required-cards)).
 - **The deck grid** for the selected layout. Slots outlined in yellow differ
@@ -82,6 +87,29 @@ The panel shows:
 - **Deck stats**: the deck's own tooltip text (stats, card effects, sockets and
   cores) for the current deck beside the selected layout, exactly as the game
   writes it.
+- **All decks**: every deck on offer with the best score found, the gain over
+  your equipped deck as it is, and how long its searches took. A `~` marks a
+  rough number from the quick pass. Click a deck to open it.
+
+## Searching
+
+Every deck is searched in the background, on several threads, while the panel
+is open:
+
+1. The deck on screen gets a full search first (all its runs, spread over the
+   threads). Opening another deck moves it to the front.
+2. Then a quick pass gives every deck a rough result: one short run each.
+3. Then your own decks (binder, equipped, inventory) get full searches.
+   Previews and core trials get one when you open them.
+
+Results are kept, so switching back to a searched deck is instant. Changing a
+weight, cap or required card marks the results out of date: press **Re-run**
+to search everything again. The search leaves two processor cores for the game
+by default.
+
+An empty slot is filled whenever a card can go in for free (for example an
+arcane card in an arcane slot that nothing else can use), but a card is never
+swapped for another that scores the same.
 
 ## Required cards
 
@@ -139,7 +167,7 @@ attribute: raise its weight, or mark the resource cards as required, to make
 the search meet it.
 
 A trial is a what-if: **Apply** is off for it. Socket the core at an anvil,
-**Rescan**, and optimize the deck itself. Cores that pick their slots at random
+press **Best** again, and optimize the deck itself. Cores that pick their slots at random
 when socketed (the deck picker's tooltip says so) used one roll for the trial,
 so the real deck may differ.
 
@@ -176,8 +204,9 @@ Cards that give no stat themselves (resource and task cards) score nothing by
 default. Require them (see [Required cards](#required-cards)), or raise the
 weight of **Cards With No Stat** to favour them in general.
 
-Settings are saved in `config/vhdeckoptimizer.json` (`weights`, `caps`,
-`defaultWeight`, `iterations`, `restarts`).
+Settings are saved in `config/vhdeckoptimizer.json`: `weights`, `caps`,
+`defaultWeight`, `iterations` and `restarts` (a full search), `quickIterations`
+(the quick pass) and `threads` (0 = every processor core but two).
 
 ## Building
 
