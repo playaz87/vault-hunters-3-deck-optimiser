@@ -1,0 +1,535 @@
+package vhdeckopt.client;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.function.DoubleConsumer;
+import vhdeckopt.Weights;
+import vhdeckopt.search.Annealer;
+import vhdeckopt.search.Problem;
+import vhdeckopt.search.Scoring;
+import vhdeckopt.vault.VaultAdapter;
+
+/**
+ * Searches every deck on offer in the background and keeps the results, so
+ * switching decks is instant once a deck has been searched.
+ *
+ * Order of work, whatever is picked first always jumping the queue:
+ *  1. the full search of the deck on screen;
+ *  2. a quick pass over every deck (one short run each), for rough numbers;
+ *  3. full searches of the player's own decks (not previews or core trials).
+ * Previews and core trials get a full search once they are picked.
+ *
+ * The unit of work is one restart of one deck, so a full search spreads over
+ * all the threads. Each thread scores on its own Evaluator (Vault's scoring is
+ * not thread-safe); evaluators are made on the client thread and lent out.
+ *
+ * Changing weights, caps or required cards calls {@link #restart}: results
+ * are thrown away and everything is queued again.
+ */
+final class SearchQueue {
+    /** One deck on offer, in the order of the deck picker. */
+    static final class Deck {
+        final int index;
+        final VaultAdapter.DeckChoice choice;
+        VaultAdapter.DeckProblem problem;
+        /** For drawing on the client thread only. */
+        VaultAdapter.Evaluator viewEvaluator;
+        String captureError;
+
+        // Set on the client thread when (re)queued; read by the search threads.
+        volatile Scoring scoring;
+        volatile int[] required;
+        volatile double currentScore;
+
+        // Guarded by the queue.
+        private final Deque<VaultAdapter.Evaluator> free = new ArrayDeque<>();
+        private int evaluators;
+        private boolean quickAssigned;
+        private int fullAssigned;
+        private int fullDone;
+        private final List<Annealer.Result> fullRaw = new ArrayList<>();
+        private double[] fullParts = new double[0];
+        private long fullStart;
+
+        volatile List<Annealer.Result> quick;
+        volatile List<Annealer.Result> full;
+        volatile long quickNanos;
+        volatile long fullNanos;
+        /** Results of this search generation; bumped when results change, so the panel knows to redraw. */
+        volatile int version;
+
+        Deck(int index, VaultAdapter.DeckChoice choice) {
+            this.index = index;
+            this.choice = choice;
+        }
+
+        boolean captured() {
+            return this.problem != null;
+        }
+
+        /** Real decks get a full search without being picked. */
+        boolean own() {
+            return !this.choice.isPreview() && !this.choice.isCoreTrial();
+        }
+
+        /** How far the full search has got, 0 to 1. */
+        synchronized double fullProgress() {
+            if (this.full != null) {
+                return 1.0;
+            }
+            double sum = 0.0;
+            for (double part : this.fullParts) {
+                sum += part;
+            }
+            return this.fullParts.length == 0 ? 0.0 : sum / this.fullParts.length;
+        }
+
+        synchronized boolean fullRunning() {
+            return this.full == null && this.fullAssigned > 0;
+        }
+
+        /** The best results so far: the full search's if done, else the quick pass's, else none. */
+        List<Annealer.Result> best() {
+            List<Annealer.Result> full = this.full;
+            return full != null ? full : this.quick;
+        }
+    }
+
+    private record Unit(Deck deck, boolean full, int restart, VaultAdapter.Evaluator evaluator, Problem problem, int generation) {
+    }
+
+    private final List<Deck> decks = new ArrayList<>();
+    private final List<VaultAdapter.DeckChoice> choices;
+    private final List<VaultAdapter.Sourced> spare;
+    private final List<Thread> threads = new ArrayList<>();
+    private final int iterations;
+    private final int restarts;
+    private final int quickIterations;
+    private final long seed = System.nanoTime();
+
+    private volatile int generation;
+    private int focus;
+    private boolean closed;
+    private int nextCapture;
+    private long quickStart;
+    private volatile long quickPassNanos;
+    /** Client-thread time spent reading decks, in total. */
+    private volatile long captureNanos;
+
+    SearchQueue(List<VaultAdapter.DeckChoice> choices, List<VaultAdapter.Sourced> spare, Weights weights) {
+        this.choices = choices;
+        this.spare = spare;
+        this.iterations = weights.iterations;
+        this.restarts = weights.restarts;
+        this.quickIterations = weights.quickIterations;
+        for (int i = 0; i < choices.size(); i++) {
+            this.decks.add(new Deck(i, choices.get(i)));
+        }
+        int count = weights.threadCount();
+        for (int i = 0; i < count; i++) {
+            Thread thread = new Thread(this::work, "vhdeckoptimizer-search-" + (i + 1));
+            thread.setDaemon(true);
+            thread.setPriority(Thread.NORM_PRIORITY - 1);
+            this.threads.add(thread);
+        }
+    }
+
+    int threadCount() {
+        return this.threads.size();
+    }
+
+    List<Deck> decks() {
+        return this.decks;
+    }
+
+    Deck deck(int index) {
+        return this.decks.get(index);
+    }
+
+    /** Starts the search threads. Call once, after the first deck has been captured. */
+    void begin() {
+        this.quickStart = System.nanoTime();
+        for (Thread thread : this.threads) {
+            thread.start();
+        }
+    }
+
+    void close() {
+        synchronized (this) {
+            this.closed = true;
+            this.generation++;
+            this.notifyAll();
+        }
+    }
+
+    // ---- Client thread ----
+
+    /**
+     * Reads one deck (its slots, cards and the spare cards) and queues it.
+     * Client thread only: it reads item stacks and the player's inventory.
+     */
+    void capture(Deck deck, Weights weights) {
+        if (deck.captured() || deck.captureError != null) {
+            return;
+        }
+        long started = System.nanoTime();
+        try {
+            VaultAdapter.DeckProblem problem = VaultAdapter.capture(deck.choice, this.choices, this.spare);
+            if (problem == null) {
+                deck.captureError = "Could not read that deck.";
+                return;
+            }
+            deck.viewEvaluator = problem.newEvaluator();
+            deck.problem = problem;
+            this.prepare(deck, weights);
+            synchronized (this) {
+                this.addEvaluators(deck, deck.own() || deck.index == this.focus ? this.fullWorkers() : 1);
+                this.notifyAll();
+            }
+        } catch (RuntimeException e) {
+            deck.captureError = "Could not read the deck: " + e;
+        } finally {
+            this.captureNanos += System.nanoTime() - started;
+        }
+    }
+
+    /** Client-thread time spent reading decks so far. */
+    long captureNanos() {
+        return this.captureNanos;
+    }
+
+    /** Captures decks not yet read, for up to budgetNanos. Returns true while some are left. */
+    boolean captureSome(Weights weights, long budgetNanos) {
+        long until = System.nanoTime() + budgetNanos;
+        while (this.nextCapture < this.decks.size() && System.nanoTime() < until) {
+            this.capture(this.decks.get(this.nextCapture++), weights);
+        }
+        return this.nextCapture < this.decks.size();
+    }
+
+    /** Makes this deck the one on screen: its full search goes first. */
+    void focus(int index, Weights weights) {
+        Deck deck = this.decks.get(index);
+        this.capture(deck, weights);
+        synchronized (this) {
+            this.focus = index;
+            if (deck.captured()) {
+                this.addEvaluators(deck, this.fullWorkers());
+            }
+            this.notifyAll();
+        }
+    }
+
+    /** Settings changed: drop every result and search everything again. */
+    void restart(Weights weights) {
+        synchronized (this) {
+            this.generation++;
+            for (Deck deck : this.decks) {
+                deck.quickAssigned = false;
+                deck.fullAssigned = 0;
+                deck.fullDone = 0;
+                deck.fullRaw.clear();
+                deck.fullParts = new double[0];
+                deck.quick = null;
+                deck.full = null;
+                deck.version++;
+            }
+            this.quickStart = System.nanoTime();
+            this.quickPassNanos = 0;
+        }
+        for (Deck deck : this.decks) {
+            if (deck.captured()) {
+                this.prepare(deck, weights);
+            }
+        }
+        synchronized (this) {
+            this.notifyAll();
+        }
+    }
+
+    /** Builds a deck's scoring and required counts from the settings, and scores it as it is. */
+    private void prepare(Deck deck, Weights weights) {
+        List<String> keys = deck.problem.attributeKeys();
+        double[] w = new double[keys.size()];
+        double[] caps = new double[keys.size()];
+        for (int i = 0; i < keys.size(); i++) {
+            w[i] = weights.get(keys.get(i));
+            Double cap = weights.cap(keys.get(i));
+            caps[i] = cap == null ? Double.NaN : cap;
+        }
+        Scoring scoring = new Scoring(w, deck.problem.norms(), caps);
+        int[] required = new int[deck.problem.kindCount()];
+        for (Map.Entry<String, Integer> entry : RequiredCards.all().entrySet()) {
+            int kind = deck.problem.kindOf(entry.getKey());
+            if (kind >= 0) {
+                required[kind] = Math.min(entry.getValue(), deck.problem.available(kind));
+            }
+        }
+        deck.scoring = scoring;
+        deck.required = required;
+        deck.currentScore = scoring.score(deck.viewEvaluator.totals(deck.problem.current()));
+    }
+
+    private int fullWorkers() {
+        return Math.max(1, Math.min(this.restarts, this.threads.size()));
+    }
+
+    /** Guarded by the queue. Evaluators are made here, on the client thread. */
+    private void addEvaluators(Deck deck, int wanted) {
+        while (deck.evaluators < wanted) {
+            deck.free.add(deck.problem.newEvaluator());
+            deck.evaluators++;
+        }
+    }
+
+    /** A Problem the panel can check required cards against (it never scores). */
+    static Problem problem(Deck deck) {
+        return problem(deck.problem, null, deck.scoring, deck.required);
+    }
+
+    private static Problem problem(VaultAdapter.DeckProblem deck, VaultAdapter.Evaluator evaluator, Scoring scoring, int[] required) {
+        return new Problem() {
+            public int slotCount() {
+                return deck.slotCount();
+            }
+
+            public int kindCount() {
+                return deck.kindCount();
+            }
+
+            public int available(int kind) {
+                return deck.available(kind);
+            }
+
+            public boolean allowed(int slot, int kind) {
+                return deck.allowed(slot, kind);
+            }
+
+            public int required(int kind) {
+                return required[kind];
+            }
+
+            public int[] current() {
+                return deck.current();
+            }
+
+            public double score(int[] layout) {
+                return scoring.score(evaluator.totals(layout));
+            }
+        };
+    }
+
+    // ---- Progress, for the panel ----
+
+    int capturedCount() {
+        int n = 0;
+        for (Deck deck : this.decks) {
+            if (deck.captured()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    int quickDoneCount() {
+        int n = 0;
+        for (Deck deck : this.decks) {
+            if (deck.quick != null) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    int ownCount() {
+        int n = 0;
+        for (Deck deck : this.decks) {
+            if (deck.own()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    int ownFullDoneCount() {
+        int n = 0;
+        for (Deck deck : this.decks) {
+            if (deck.own() && deck.full != null) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** How long the quick pass over every deck took, or how long it has been running. */
+    long quickPassNanos() {
+        long done = this.quickPassNanos;
+        return done > 0 ? done : System.nanoTime() - this.quickStart;
+    }
+
+    boolean quickPassDone() {
+        return this.quickPassNanos > 0;
+    }
+
+    // ---- Search threads ----
+
+    private void work() {
+        while (true) {
+            Unit unit;
+            synchronized (this) {
+                unit = this.next();
+                while (unit == null && !this.closed) {
+                    try {
+                        this.wait();
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    unit = this.next();
+                }
+                if (this.closed) {
+                    return;
+                }
+            }
+            this.run(unit);
+        }
+    }
+
+    /** Guarded by the queue: the most useful piece of work an idle thread can do now, or null. */
+    private Unit next() {
+        if (this.closed) {
+            return null;
+        }
+        Deck focused = this.decks.get(this.focus);
+        Unit unit = this.fullUnit(focused);
+        if (unit != null) {
+            return unit;
+        }
+        unit = this.quickUnit(focused);
+        if (unit != null) {
+            return unit;
+        }
+        for (Deck deck : this.decks) {
+            unit = this.quickUnit(deck);
+            if (unit != null) {
+                return unit;
+            }
+        }
+        for (Deck deck : this.decks) {
+            if (deck.own()) {
+                unit = this.fullUnit(deck);
+                if (unit != null) {
+                    return unit;
+                }
+            }
+        }
+        return null;
+    }
+
+    private Unit quickUnit(Deck deck) {
+        if (!deck.captured() || deck.quickAssigned || deck.quick != null || deck.free.isEmpty()) {
+            return null;
+        }
+        deck.quickAssigned = true;
+        VaultAdapter.Evaluator evaluator = deck.free.poll();
+        return new Unit(deck, false, 0, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required), this.generation);
+    }
+
+    private Unit fullUnit(Deck deck) {
+        if (!deck.captured() || deck.full != null || deck.fullAssigned >= this.restarts || deck.free.isEmpty()) {
+            return null;
+        }
+        if (deck.fullAssigned == 0) {
+            deck.fullParts = new double[this.restarts];
+            deck.fullRaw.clear();
+            deck.fullDone = 0;
+            deck.fullStart = System.nanoTime();
+        }
+        VaultAdapter.Evaluator evaluator = deck.free.poll();
+        int restart = deck.fullAssigned++;
+        return new Unit(deck, true, restart, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required), this.generation);
+    }
+
+    private void run(Unit unit) {
+        Deck deck = unit.deck;
+        long started = System.nanoTime();
+        Annealer.Result result = null;
+        List<Annealer.Result> merged = null;
+        try {
+            DoubleConsumer progress = unit.full ? p -> {
+                synchronized (deck) {
+                    double[] parts = deck.fullParts;
+                    if (!this.stale(unit) && unit.restart < parts.length) {
+                        parts[unit.restart] = p;
+                    }
+                }
+            } : p -> {
+            };
+            result = Annealer.restart(unit.problem, unit.full ? this.iterations : this.quickIterations, unit.restart,
+                this.seed + 104729L * deck.index, () -> this.stale(unit), progress);
+            if (!unit.full && !this.stale(unit)) {
+                merged = Annealer.merge(unit.problem, List.of(result));
+            }
+        } catch (Throwable t) {
+            result = null;
+        }
+
+        List<Annealer.Result> toMerge = null;
+        synchronized (this) {
+            if (unit.generation == this.generation) {
+                if (unit.full) {
+                    if (result != null) {
+                        deck.fullRaw.add(result);
+                    }
+                    deck.fullDone++;
+                    if (deck.fullDone >= this.restarts) {
+                        toMerge = new ArrayList<>(deck.fullRaw);
+                    }
+                } else {
+                    deck.quick = merged == null ? List.of() : merged;
+                    deck.quickNanos = System.nanoTime() - started;
+                    deck.version++;
+                    if (this.quickPassNanos == 0 && this.everyDeckQuick()) {
+                        this.quickPassNanos = System.nanoTime() - this.quickStart;
+                    }
+                }
+            }
+        }
+        if (toMerge != null) {
+            // Merging scores the results, so it runs on this thread's own evaluator, outside the lock.
+            List<Annealer.Result> fullResults;
+            try {
+                fullResults = Annealer.merge(unit.problem, toMerge);
+            } catch (Throwable t) {
+                fullResults = List.of();
+            }
+            synchronized (this) {
+                if (unit.generation == this.generation) {
+                    deck.full = fullResults;
+                    deck.fullNanos = System.nanoTime() - deck.fullStart;
+                    deck.version++;
+                }
+            }
+        }
+        synchronized (this) {
+            deck.free.add(unit.evaluator);
+            this.notifyAll();
+        }
+    }
+
+    /** Every deck has its quick result, or could not be read. */
+    private boolean everyDeckQuick() {
+        for (Deck deck : this.decks) {
+            if (deck.quick == null && deck.captureError == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean stale(Unit unit) {
+        return unit.generation != this.generation;
+    }
+}

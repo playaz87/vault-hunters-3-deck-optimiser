@@ -3,7 +3,6 @@ package vhdeckopt.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -25,14 +24,17 @@ import vhdeckopt.Weights;
 import vhdeckopt.search.Annealer;
 import vhdeckopt.search.Problem;
 import vhdeckopt.search.Scoring;
+import vhdeckopt.search.Shortlist;
 import vhdeckopt.vault.VaultAdapter;
 
 /**
  * The optimizer panel drawn over the Card Binder: a list of the best layouts
  * found, the required cards, the deck grid for the selected layout, and on the
- * right either every attribute with its weight, cap and totals, or the deck's
- * own stat text for the current and the selected layout. Immediate-mode: each
- * frame redraws everything and records the clickable regions.
+ * right either every attribute with its weight, cap and totals, the deck's own
+ * stat text for the current and the selected layout, or every deck with its
+ * search results. Every deck is searched in the background (SearchQueue), so
+ * switching decks shows results at once. Immediate-mode: each frame redraws
+ * everything and records the clickable regions.
  */
 final class OptimizerOverlay {
     private static final int WHITE = 0xFFFFFF;
@@ -111,15 +113,16 @@ final class OptimizerOverlay {
     private boolean editCap;
     private String editText = "";
 
-    /** One background search. A new search gets a new Run, so a cancelled one can never report into it. */
-    private static final class Run {
-        volatile boolean cancel;
-        volatile double progress;
-        volatile List<Annealer.Result> finished;
-        volatile String error;
-    }
-
-    private Run run;
+    /** Searches every deck in the background. A new one is made each time the decks are read. */
+    private SearchQueue queue;
+    /** The deck version the layout list was built from, to notice new results. */
+    private int shownVersion = -1;
+    /** The layouts shown come from the quick pass: the full search is still running. */
+    private boolean rough;
+    /** Layouts left out because they score the same as one shown or as the deck itself. */
+    private int hiddenTies;
+    /** The right-hand side lists every deck with its search results. */
+    private boolean decksView;
     private String error;
 
     OptimizerOverlay(BinderCache cache) {
@@ -143,20 +146,50 @@ final class OptimizerOverlay {
                 this.choice = i;
             }
         }
+        if (this.queue != null) {
+            this.queue.close();
+            this.queue = null;
+        }
+        if (!this.choices.isEmpty()) {
+            List<VaultAdapter.Sourced> spare = new ArrayList<>();
+            if (this.mc.player != null) {
+                for (ItemStack stack : this.mc.player.getInventory().items) {
+                    if (VaultAdapter.isCard(stack)) {
+                        spare.add(new VaultAdapter.Sourced(stack.copy(), "Inventory"));
+                    }
+                }
+            }
+            spare.addAll(this.cache.sourced());
+            this.queue = new SearchQueue(this.choices, spare, this.weights);
+            this.queue.focus(this.choice, this.weights);
+            this.queue.begin();
+        }
         this.load();
     }
 
     private void pick(int direction) {
         if (!this.choices.isEmpty()) {
-            this.choice = Math.floorMod(this.choice + direction, this.choices.size());
-            this.load();
+            this.open(Math.floorMod(this.choice + direction, this.choices.size()));
         }
+    }
+
+    /** Shows this deck; its full search jumps the queue. */
+    private void open(int index) {
+        this.choice = index;
+        if (this.queue != null) {
+            this.queue.focus(index, this.weights);
+        }
+        this.load();
     }
 
     void tick() {
         if (this.rescanIn > 0 && --this.rescanIn == 0) {
             this.rescanIn = -1;
             this.start(this.menu);
+        }
+        if (this.queue != null) {
+            // Read the other decks a few at a time, so opening the panel never freezes the game.
+            this.queue.captureSome(this.weights, 8_000_000L);
         }
     }
 
@@ -188,9 +221,8 @@ final class OptimizerOverlay {
         }
     }
 
-    /** Snapshots the chosen deck and every known card, then searches in the background. */
+    /** Shows the chosen deck as it is, with whatever results the background search has for it. */
     private void load() {
-        this.stopSearch();
         this.applyArmed = false;
         this.editKey = null;
         this.views.clear();
@@ -199,30 +231,26 @@ final class OptimizerOverlay {
         this.message = null;
         this.error = null;
         this.selected = 0;
-        this.scroll = 0;
-        if (this.choices.isEmpty()) {
+        if (!this.decksView) {
+            this.scroll = 0;
+        }
+        this.shownVersion = -1;
+        this.rough = false;
+        this.hiddenTies = 0;
+        if (this.choices.isEmpty() || this.queue == null) {
             this.message = "No card deck found. Put one in the binder's deck slot, or equip one.";
             return;
         }
-
-        List<VaultAdapter.Sourced> spare = new ArrayList<>();
-        if (this.mc.player != null) {
-            for (ItemStack stack : this.mc.player.getInventory().items) {
-                if (VaultAdapter.isCard(stack)) {
-                    spare.add(new VaultAdapter.Sourced(stack.copy(), "Inventory"));
-                }
-            }
+        SearchQueue.Deck deck = this.queue.deck(this.choice);
+        if (!deck.captured()) {
+            this.message = deck.captureError != null ? deck.captureError : "Reading the deck...";
+            return;
         }
-        spare.addAll(this.cache.sourced());
-
+        this.problem = deck.problem;
+        this.evaluator = deck.viewEvaluator;
+        this.searched = SearchQueue.problem(deck);
+        this.rebuildScoring();
         try {
-            this.problem = VaultAdapter.capture(this.choices.get(this.choice), this.choices, spare);
-            if (this.problem == null) {
-                this.message = "Could not read that deck.";
-                return;
-            }
-            this.evaluator = this.problem.newEvaluator();
-            this.rebuildScoring();
             this.views.add(this.view(this.problem.current()));
         } catch (RuntimeException e) {
             this.problem = null;
@@ -236,17 +264,20 @@ final class OptimizerOverlay {
         }
         order.sort(Comparator.comparing(i -> pretty(keys.get(i))));
         this.attributeOrder = order;
-        this.search();
     }
 
-    private View view(int[] layout) {
-        int[] current = this.problem.current();
+    private static int changes(int[] layout, int[] current) {
         int changes = 0;
         for (int slot = 0; slot < layout.length; slot++) {
             if (layout[slot] != current[slot]) {
                 changes++;
             }
         }
+        return changes;
+    }
+
+    private View view(int[] layout) {
+        int changes = changes(layout, this.problem.current());
         List<Component> text;
         try {
             text = this.evaluator.deckText(layout);
@@ -269,18 +300,6 @@ final class OptimizerOverlay {
         this.scoring = new Scoring(weights, this.problem.norms(), caps);
     }
 
-    /** How many copies of each kind every layout must hold, from the cards marked as required. */
-    private int[] requiredCounts() {
-        int[] required = new int[this.problem.kindCount()];
-        for (Map.Entry<String, Integer> entry : RequiredCards.all().entrySet()) {
-            int kind = this.problem.kindOf(entry.getKey());
-            if (kind >= 0) {
-                required[kind] = Math.min(entry.getValue(), this.problem.available(kind));
-            }
-        }
-        return required;
-    }
-
     /** Required cards that are not among the known cards at all (not in any deck, page seen or inventory). */
     private int requiredUnknown() {
         int unknown = 0;
@@ -292,100 +311,78 @@ final class OptimizerOverlay {
         return unknown;
     }
 
-    private void search() {
-        this.stopSearch();
-        final Run run = new Run();
-        this.run = run;
-        this.error = null;
-        this.settingsChanged = false;
-        while (this.views.size() > 1) {
-            this.views.remove(this.views.size() - 1);
+    /** Searches every deck again with the current weights, caps and required cards. */
+    private void rerun() {
+        if (this.queue == null) {
+            return;
         }
-        this.selected = 0;
-
-        final VaultAdapter.DeckProblem deck = this.problem;
-        final VaultAdapter.Evaluator worker = deck.newEvaluator();
-        final Scoring scoring = this.scoring;
-        final int[] required = this.requiredCounts();
-        final int iterations = this.weights.iterations;
-        final int restarts = this.weights.restarts;
-        Problem search = new Problem() {
-            public int slotCount() {
-                return deck.slotCount();
-            }
-
-            public int kindCount() {
-                return deck.kindCount();
-            }
-
-            public int available(int kind) {
-                return deck.available(kind);
-            }
-
-            public boolean allowed(int slot, int kind) {
-                return deck.allowed(slot, kind);
-            }
-
-            public int required(int kind) {
-                return required[kind];
-            }
-
-            public int[] current() {
-                return deck.current();
-            }
-
-            public double score(int[] layout) {
-                return scoring.score(worker.totals(layout));
-            }
-        };
-        this.searched = search;
-        Thread thread = new Thread(() -> {
-            List<Annealer.Result> results;
-            try {
-                results = Annealer.run(search, iterations, restarts, System.nanoTime(), () -> run.cancel, p -> run.progress = p);
-            } catch (Throwable t) {
-                run.error = "Search failed: " + t;
-                results = List.of();
-            }
-            run.finished = results;
-        }, "vhdeckoptimizer-search");
-        thread.setDaemon(true);
-        thread.start();
-    }
-
-    private void stopSearch() {
-        if (this.run != null) {
-            this.run.cancel = true;
-            this.run = null;
+        this.settingsChanged = false;
+        this.queue.restart(this.weights);
+        this.shownVersion = -1;
+        SearchQueue.Deck deck = this.queue.deck(this.choice);
+        if (deck.captured()) {
+            this.searched = SearchQueue.problem(deck);
         }
     }
 
     void close() {
-        this.stopSearch();
+        if (this.queue != null) {
+            this.queue.close();
+            this.queue = null;
+        }
     }
 
-    /** Moves finished results from the search thread onto the screen. */
+    /** The full search of the deck on screen has finished. */
+    private boolean searchDone() {
+        return this.queue != null && this.queue.deck(this.choice).full != null;
+    }
+
+    /** Rebuilds the layout list when the background search has new results for the deck on screen. */
     private void collect() {
-        if (this.run == null || this.run.finished == null) {
+        if (this.queue == null) {
             return;
         }
-        List<Annealer.Result> results = this.run.finished;
-        this.error = this.run.error;
-        this.run = null;
-        for (Annealer.Result result : results) {
-            if (this.views.size() > MAX_LAYOUTS) {
-                break;
+        SearchQueue.Deck deck = this.queue.deck(this.choice);
+        if (this.problem == null) {
+            if (!deck.captured()) {
+                return;
             }
-            if (!Arrays.equals(result.layout(), this.problem.current())) {
-                this.views.add(this.view(result.layout()));
+            this.load();
+            if (this.problem == null) {
+                return;
             }
         }
-        List<View> found = new ArrayList<>(this.views.subList(1, this.views.size()));
-        found.sort((a, b) -> Double.compare(this.scoring.score(b.totals), this.scoring.score(a.totals)));
+        int version = deck.version;
+        if (version == this.shownVersion) {
+            return;
+        }
+        this.shownVersion = version;
+        List<Annealer.Result> results = deck.best();
+        this.rough = deck.full == null;
         while (this.views.size() > 1) {
             this.views.remove(this.views.size() - 1);
         }
-        this.views.addAll(found);
+        this.hiddenTies = 0;
+        this.selected = 0;
+        if (results == null) {
+            return;
+        }
+        double currentScore = this.scoring.score(this.views.get(0).totals);
+        int[] now = this.problem.current();
+        List<Shortlist.Entry<int[]>> entries = new ArrayList<>();
+        try {
+            for (Annealer.Result result : results) {
+                int[] layout = result.layout();
+                entries.add(new Shortlist.Entry<>(layout, this.scoring.score(this.evaluator.totals(layout)), changes(layout, now)));
+            }
+            Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, MAX_LAYOUTS);
+            this.hiddenTies = outcome.hiddenTies();
+            for (int[] layout : outcome.better()) {
+                this.views.add(this.view(layout));
+            }
+        } catch (RuntimeException e) {
+            this.error = "Could not show the results: " + e;
+        }
         this.selected = this.views.size() > 1 ? 1 : 0;
     }
 
@@ -509,27 +506,14 @@ final class OptimizerOverlay {
         // Buttons sit at the top: other mods (JEI) draw their own buttons along the bottom edge.
         int barX = 8;
         if (this.problem != null) {
-            if (this.run != null) {
-                barX += this.button(pose, barX, BAR_Y, 50, "Cancel", mouseX, mouseY, this::stopSearch) + 4;
-            } else {
-                barX += this.button(pose, barX, BAR_Y, this.settingsChanged ? 104 : 50, this.settingsChanged ? "Re-run (changes)" : "Re-run",
-                    mouseX, mouseY, this::search) + 4;
+            int rerunW = this.settingsChanged ? 104 : 50;
+            if (inside(mouseX, mouseY, barX, BAR_Y, rerunW, 14)) {
+                tooltip = List.of(new TextComponent("Search every deck again with the current settings"),
+                    new TextComponent("§7Changed weights, caps and required cards only"),
+                    new TextComponent("§7count once you Re-run."));
             }
-        }
-        if (inside(mouseX, mouseY, barX, BAR_Y, 50, 14)) {
-            tooltip = ClientHooks.serverSendsBinder()
-                ? List.of(new TextComponent("Read the decks, inventory and binder cards again"),
-                    new TextComponent("§7The server sends every card in the binder."))
-                : List.of(new TextComponent("Read the decks, inventory and binder cards again"),
-                    new TextComponent("§7Flip through the binder's pages first; only"),
-                    new TextComponent("§7pages you have looked at are known."));
-        }
-        barX += this.button(pose, barX, BAR_Y, 50, "Rescan", mouseX, mouseY, () -> {
-            this.start(this.menu);
-            ClientHooks.requestBinder();
-            ClientHooks.requestCores();
-        }) + 4;
-        if (this.problem != null) {
+            barX += this.button(pose, barX, BAR_Y, rerunW, this.settingsChanged ? "Re-run (changes)" : "Re-run",
+                mouseX, mouseY, this::rerun) + 4;
             String view = this.statsView ? "Weights" : "Deck stats";
             if (inside(mouseX, mouseY, barX, BAR_Y, 64, 14)) {
                 tooltip = this.statsView
@@ -539,13 +523,26 @@ final class OptimizerOverlay {
             }
             barX += this.button(pose, barX, BAR_Y, 64, view, mouseX, mouseY, () -> {
                 this.statsView = !this.statsView;
+                this.decksView = false;
+                this.scroll = 0;
+            }) + 4;
+        }
+        if (this.queue != null) {
+            if (inside(mouseX, mouseY, barX, BAR_Y, 56, 14)) {
+                tooltip = List.of(new TextComponent("Every deck with its search results"),
+                    new TextComponent("§7A ~ marks a rough number from the quick pass;"),
+                    new TextComponent("§7it is replaced once that deck has a full search."),
+                    new TextComponent("§7Click a deck to open it."));
+            }
+            barX += this.button(pose, barX, BAR_Y, 56, this.decksView ? "Back" : "All decks", mouseX, mouseY, () -> {
+                this.decksView = !this.decksView;
                 this.scroll = 0;
             }) + 4;
         }
         barX += this.button(pose, barX, BAR_Y, 50, "Close", mouseX, mouseY, () -> this.closeRequested = true) + 4;
 
         // Apply: only for a suggestion for the deck in the binder, and only if the server has this mod too.
-        if (this.problem != null && this.run == null && !this.applying && this.selected > 0 && this.selected < this.views.size()) {
+        if (this.problem != null && this.searchDone() && !this.applying && this.selected > 0 && this.selected < this.views.size()) {
             View target = this.views.get(this.selected);
             VaultAdapter.DeckChoice chosen = this.problem.choice();
             boolean possible = this.problem.inBinder() && this.serverHasMod();
@@ -555,10 +552,10 @@ final class OptimizerOverlay {
                 tooltip = chosen.isCoreTrial()
                     ? List.of(new TextComponent("This is a trial of the " + chosen.core() + "."),
                         new TextComponent("§7Socket the core into the deck at an anvil first,"),
-                        new TextComponent("§7then Rescan and pick the deck itself."))
+                        new TextComponent("§7then press Best again and pick the deck itself."))
                     : !this.problem.inBinder()
                     ? List.of(new TextComponent("Only the deck in the binder's deck slot can be rearranged."),
-                        new TextComponent("§7Put this deck in that slot and Rescan."))
+                        new TextComponent("§7Put this deck in that slot and press Best again."))
                     : !this.serverHasMod()
                     ? List.of(new TextComponent("The server does not have this mod installed."),
                         new TextComponent("§7Move the cards by hand, or add the mod to the server."))
@@ -652,14 +649,26 @@ final class OptimizerOverlay {
             this.regions.add(new Region(x, y - 1, LEFT_W, ROW, () -> this.selected = index));
             y += ROW;
         }
-        if (this.run != null) {
-            double progress = this.run.progress;
+        SearchQueue.Deck searching = this.queue.deck(this.choice);
+        if (searching.full == null) {
+            double progress = searching.fullProgress();
             GuiComponent.fill(pose, x, y + 1, x + LEFT_W, y + 9, 0xFF2B2B33);
             GuiComponent.fill(pose, x, y + 1, x + (int) (LEFT_W * Math.min(1.0, progress)), y + 9, 0xFF7C6FB0);
-            font.draw(pose, "Searching " + (int) (progress * 100) + "%", x + 3, y + 1, WHITE);
+            String status = !searching.fullRunning() ? "Waiting for a search thread"
+                : "Searching " + (int) (progress * 100) + "%" + (this.rough && this.views.size() > 1 ? ", rough so far" : "");
+            font.draw(pose, status, x + 3, y + 1, WHITE);
             y += ROW;
         } else if (this.views.size() == 1) {
-            font.draw(pose, "No better layout found.", x + 2, y, GREY);
+            font.draw(pose, this.problem.choice().isPreview() ? "No layout found." : "Already the best layout found.", x + 2, y, GREY);
+            y += ROW;
+        }
+        if (this.hiddenTies > 0 && searching.full != null) {
+            font.draw(pose, this.hiddenTies + (this.hiddenTies == 1 ? " equal layout hidden" : " equal layouts hidden"), x + 2, y, GREY);
+            if (inside(mouseX, mouseY, x, y - 1, LEFT_W, ROW)) {
+                tooltip = List.of(new TextComponent("Layouts with exactly the same score"),
+                    new TextComponent("§7as one shown or as your deck, such as its mirror"),
+                    new TextComponent("§7image. Only the one with the fewest moves is shown."));
+            }
             y += ROW;
         }
         if (this.error != null) {
@@ -723,7 +732,9 @@ final class OptimizerOverlay {
 
         // Right-hand side.
         int tableX = x + LEFT_W + 8;
-        List<Component> rightTip = this.statsView
+        List<Component> rightTip = this.decksView
+            ? this.drawDecks(pose, font, tableX, width, bottom, mouseX, mouseY)
+            : this.statsView
             ? this.drawDeckStats(pose, font, tableX, width, bottom, current, shown)
             : this.drawAttributes(pose, font, tableX, width, bottom, mouseX, mouseY, current, shown);
         if (rightTip != null) {
@@ -901,6 +912,117 @@ final class OptimizerOverlay {
             font.draw(pose, text, x + (w - font.width(text)) / 2.0F, y, colour);
             this.regions.add(new Region(x, y - 1, w, ROW, onClick));
         }
+    }
+
+    /**
+     * Every deck with its search results and timings: the best score found, the
+     * gain over your equipped deck as it is now, and how long each search took.
+     * A ~ marks a rough number from the quick pass. Click a deck to open it.
+     */
+    private List<Component> drawDecks(PoseStack pose, Font font, int tableX, int width, int bottom, int mouseX, int mouseY) {
+        List<Component> tooltip = null;
+        SearchQueue queue = this.queue;
+        List<SearchQueue.Deck> decks = queue.decks();
+
+        // The equipped deck as it is now is what every deck is compared with (else your first own deck).
+        SearchQueue.Deck reference = null;
+        for (SearchQueue.Deck deck : decks) {
+            if (deck.captured() && deck.own()) {
+                if (reference == null) {
+                    reference = deck;
+                }
+                if (deck.choice.label().startsWith("Equipped")) {
+                    reference = deck;
+                    break;
+                }
+            }
+        }
+        double referenceScore = reference == null ? 0.0 : reference.currentScore;
+
+        font.draw(pose, "All decks", tableX, TOP, YELLOW);
+        String quick = "Quick pass " + queue.quickDoneCount() + "/" + decks.size() + (queue.quickPassDone() ? " in " : ", ")
+            + seconds(queue.quickPassNanos()) + (queue.quickPassDone() ? "" : " so far");
+        String full = "Your decks in full " + queue.ownFullDoneCount() + "/" + queue.ownCount();
+        String threads = queue.threadCount() + (queue.threadCount() == 1 ? " thread" : " threads");
+        String read = "Read " + queue.capturedCount() + "/" + decks.size() + " (" + seconds(queue.captureNanos()) + ")";
+        font.draw(pose, font.plainSubstrByWidth(read + "  ·  " + quick + "  ·  " + full + "  ·  " + threads, width - 8 - tableX - 54),
+            tableX + 54, TOP, GREY);
+
+        int nameW = Math.max(80, width - 8 - tableX - 4 * 52);
+        int bestX = tableX + nameW + 4;
+        int gainX = bestX + 52;
+        int quickX = gainX + 52;
+        int fullX = quickX + 52;
+        int headY = TOP + ROW + 1;
+        font.draw(pose, "Deck", tableX, headY, YELLOW);
+        font.draw(pose, "Best", bestX, headY, YELLOW);
+        font.draw(pose, "vs yours", gainX, headY, YELLOW);
+        font.draw(pose, "Quick", quickX, headY, YELLOW);
+        font.draw(pose, "Full", fullX, headY, YELLOW);
+        if (inside(mouseX, mouseY, gainX, headY - 1, 52, ROW)) {
+            tooltip = List.of(new TextComponent("Best score found minus your deck's score as it is"),
+                new TextComponent("§7Compared with " + (reference == null ? "nothing yet" : reference.choice.label())));
+        } else if (inside(mouseX, mouseY, quickX, headY - 1, 104, ROW)) {
+            tooltip = List.of(new TextComponent("How long each search took"),
+                new TextComponent("§7Quick: one short run, for every deck."),
+                new TextComponent("§7Full: every run, split over the threads. Your own"),
+                new TextComponent("§7decks get one by themselves; others when opened."));
+        }
+
+        int rowsY = headY + ROW + 1;
+        int visible = Math.max(1, (bottom - 2 - rowsY) / ROW);
+        this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, decks.size() - visible)));
+        for (int row = 0; row < visible && row + this.scroll < decks.size(); row++) {
+            SearchQueue.Deck deck = decks.get(row + this.scroll);
+            int ry = rowsY + row * ROW;
+            boolean hover = inside(mouseX, mouseY, tableX, ry - 1, width - 8 - tableX, ROW);
+            if (deck.index == this.choice || hover) {
+                GuiComponent.fill(pose, tableX - 2, ry - 1, width - 8, ry + ROW - 1, deck.index == this.choice ? 0x50FFFFFF : 0x25FFFFFF);
+            }
+            int colour = deck.choice.isPreview() ? 0x9FD0FF : deck.choice.isCoreTrial() ? TRIAL : WHITE;
+            font.draw(pose, font.plainSubstrByWidth(deck.choice.label(), nameW), tableX, ry, colour);
+
+            List<Annealer.Result> results = deck.best();
+            if (deck.captureError != null) {
+                font.draw(pose, "could not read", bestX, ry, RED);
+            } else if (results != null && deck.captured()) {
+                double best = deck.currentScore;
+                if (!results.isEmpty()) {
+                    best = Math.max(best, results.get(0).score());
+                }
+                boolean isRough = deck.full == null;
+                font.draw(pose, (isRough ? "~" : "") + number(best), bestX, ry, isRough ? GREY : WHITE);
+                double gain = best - referenceScore;
+                String gainText = (gain >= 0 ? "+" : "") + number(gain);
+                font.draw(pose, (isRough ? "~" : "") + gainText, gainX, ry,
+                    gain > Shortlist.EPSILON ? (isRough ? 0x60A060 : GREEN) : gain < -Shortlist.EPSILON ? (isRough ? 0xA06060 : RED) : GREY);
+            } else {
+                font.draw(pose, deck.captured() ? "..." : "reading", bestX, ry, GREY);
+            }
+            if (deck.quick != null) {
+                font.draw(pose, millis(deck.quickNanos), quickX, ry, GREY);
+            }
+            if (deck.full != null) {
+                font.draw(pose, seconds(deck.fullNanos), fullX, ry, GREY);
+            } else if (deck.fullRunning()) {
+                font.draw(pose, (int) (deck.fullProgress() * 100) + "%", fullX, ry, 0x9F8FE0);
+            }
+            final int index = deck.index;
+            this.regions.add(new Region(tableX, ry - 1, width - 8 - tableX, ROW, () -> this.open(index)));
+        }
+        if (decks.size() > visible) {
+            String more = (this.scroll + 1) + "-" + Math.min(decks.size(), this.scroll + visible) + " of " + decks.size() + " (scroll)";
+            font.draw(pose, more, width - 8 - font.width(more), DECK_Y, GREY);
+        }
+        return tooltip;
+    }
+
+    private static String millis(long nanos) {
+        return Math.round(nanos / 1.0e6) + " ms";
+    }
+
+    private static String seconds(long nanos) {
+        return String.format(Locale.ROOT, "%.2f s", nanos / 1.0e9);
     }
 
     /**

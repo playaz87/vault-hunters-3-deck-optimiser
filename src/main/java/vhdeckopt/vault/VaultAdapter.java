@@ -509,12 +509,12 @@ public final class VaultAdapter {
         for (Wanted slot : wanted) {
             int index = slot.x() + slot.y() * 9;
             if (!mapping.containsKey(index) || want.containsKey(index)) {
-                return "The deck in the binder has a different shape. Rescan and try again.";
+                return "The deck in the binder has a different shape. Press Best again and retry.";
             }
             want.put(index, slot.card());
         }
         if (want.size() != mapping.size()) {
-            return "The deck in the binder has a different shape. Rescan and try again.";
+            return "The deck in the binder has a different shape. Press Best again and retry.";
         }
 
         List<Integer> changed = new ArrayList<>();
@@ -590,7 +590,7 @@ public final class VaultAdapter {
                 }
             }
             if (!found) {
-                return "A card in this layout is no longer where it was. Rescan and try again.";
+                return "A card in this layout is no longer where it was. Press Best again and retry.";
             }
         }
         if (leaving.size() > emptyStorage + fromStorage.size()) {
@@ -895,7 +895,10 @@ public final class VaultAdapter {
         }
     }
 
-    /** Scores layouts by asking the Vault mod's own deck code. Not thread-safe; one per thread. */
+    /**
+     * Scores layouts by asking the Vault mod's own deck code. Not thread-safe:
+     * one per thread. Make it on the client thread; it may then be used on another.
+     */
     public static final class Evaluator {
         private final DeckProblem problem;
         private final CardDeck deck;
@@ -934,7 +937,11 @@ public final class VaultAdapter {
          */
         private Card copy(int kind, int n) {
             if (this.copies[kind][n] == null) {
-                this.copies[kind][n] = CardItem.getCard(this.problem.kinds.get(kind).stack);
+                ItemStack stack = this.problem.kinds.get(kind).stack;
+                // Evaluators on several search threads read the same stacks: one at a time per stack.
+                synchronized (stack) {
+                    this.copies[kind][n] = CardItem.getCard(stack);
+                }
             }
             return this.copies[kind][n];
         }
