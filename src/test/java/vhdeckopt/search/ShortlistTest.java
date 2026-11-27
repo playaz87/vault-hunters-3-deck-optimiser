@@ -39,4 +39,12 @@ class ShortlistTest {
             List.of(e("a", 5.0, 1), e("b", 4.0, 1), e("c", 3.0, 1), e("d", 2.0, 1)), 2);
         assertEquals(List.of("a", "b"), out.better());
     }
+
+    @Test
+    void withNoBarToBeatTheBestLayoutsAreListedEvenIfLower() {
+        // The deck as it is misses a target, so the panel passes minus infinity.
+        Shortlist.Outcome<String> out = Shortlist.of(Double.NEGATIVE_INFINITY,
+            List.of(e("meets the target", 15.0, 4), e("also meets it", 14.0, 5)), 5);
+        assertEquals(List.of("meets the target", "also meets it"), out.better());
+    }
 }
