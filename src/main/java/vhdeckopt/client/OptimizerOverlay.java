@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,12 +17,14 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextComponent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.fml.loading.FMLPaths;
 import vhdeckopt.Network;
 import vhdeckopt.Weights;
 import vhdeckopt.search.Annealer;
+import vhdeckopt.search.AutoCap;
 import vhdeckopt.search.Problem;
 import vhdeckopt.search.Scoring;
 import vhdeckopt.search.Shortlist;
@@ -113,6 +116,8 @@ final class OptimizerOverlay {
     private boolean editCap;
     private String editText = "";
 
+    /** Caps worked out from the game for the stats it limits, by attribute key. Read with the decks. */
+    private Map<String, AutoCap> autoCaps = Map.of();
     /** Searches every deck in the background. A new one is made each time the decks are read. */
     private SearchQueue queue;
     /** The deck version the layout list was built from, to notice new results. */
@@ -150,6 +155,7 @@ final class OptimizerOverlay {
             this.queue.close();
             this.queue = null;
         }
+        this.autoCaps = readAutoCaps(this.mc.player);
         if (!this.choices.isEmpty()) {
             List<VaultAdapter.Sourced> spare = new ArrayList<>();
             if (this.mc.player != null) {
@@ -160,7 +166,7 @@ final class OptimizerOverlay {
                 }
             }
             spare.addAll(this.cache.sourced());
-            this.queue = new SearchQueue(this.choices, spare, this.weights);
+            this.queue = new SearchQueue(this.choices, spare, this.autoCaps, this.weights);
             this.queue.focus(this.choice, this.weights);
             this.queue.begin();
         }
@@ -171,6 +177,17 @@ final class OptimizerOverlay {
         if (!this.choices.isEmpty()) {
             this.open(Math.floorMod(this.choice + direction, this.choices.size()));
         }
+    }
+
+    /** The game's limit for each capped stat, what the player already has, and the equipped deck's share of it. */
+    private static Map<String, AutoCap> readAutoCaps(Player player) {
+        Map<String, Double> deck = VaultAdapter.equippedDeckTotals(player);
+        Map<String, AutoCap> caps = new HashMap<>();
+        for (Map.Entry<String, VaultAdapter.GameCap> entry : VaultAdapter.gameCaps(player).entrySet()) {
+            VaultAdapter.GameCap game = entry.getValue();
+            caps.put(entry.getKey(), new AutoCap(game.limit(), game.total(), deck.getOrDefault(entry.getKey(), 0.0)));
+        }
+        return caps;
     }
 
     /** Shows this deck; its full search jumps the queue. */
@@ -294,8 +311,7 @@ final class OptimizerOverlay {
         double[] caps = new double[keys.size()];
         for (int i = 0; i < keys.size(); i++) {
             weights[i] = this.weights.get(keys.get(i));
-            Double cap = this.weights.cap(keys.get(i));
-            caps[i] = cap == null ? Double.NaN : cap;
+            caps[i] = AutoCap.capFor(this.weights.cap(keys.get(i)), this.autoCaps.get(keys.get(i)));
         }
         this.scoring = new Scoring(weights, this.problem.norms(), caps);
     }
@@ -837,7 +853,10 @@ final class OptimizerOverlay {
                 new TextComponent("§7as the totals beside it. Anything above the cap"),
                 new TextComponent("§7scores nothing, so the search stops stacking it."),
                 new TextComponent("§7Leave it empty for no cap. An orange * means"),
-                new TextComponent("§7the selected layout is over the cap."));
+                new TextComponent("§7the selected layout is over the cap."),
+                new TextComponent("§7Stats the game limits get a cap by themselves (grey):"),
+                new TextComponent("§7the game's limit minus what your gear already gives."),
+                new TextComponent("§7A typed cap (white) wins; empty it to go back."));
         }
         int rowsY = tableY + ROW + 1;
         int visible = Math.max(1, (bottom - 2 - rowsY) / ROW);
@@ -860,9 +879,11 @@ final class OptimizerOverlay {
                 () -> this.startEdit(key, false));
             this.smallButton(pose, weightX + 44, ry - 1, "+", mouseX, mouseY, () -> this.nudge(key, 1));
 
-            Double cap = this.weights.cap(key);
+            Double typedCap = this.weights.cap(key);
+            AutoCap autoCap = this.autoCaps.get(key);
+            Double cap = typedCap != null ? typedCap : autoCap != null ? Double.valueOf(autoCap.left()) : null;
             boolean editingCap = key.equals(this.editKey) && this.editCap;
-            this.editableCell(pose, font, capX, ry, 42, editingCap, cap == null ? "-" : number(cap), cap == null ? GREY : WHITE,
+            this.editableCell(pose, font, capX, ry, 42, editingCap, cap == null ? "-" : number(cap), typedCap != null ? WHITE : GREY,
                 () -> this.startEdit(key, true));
 
             double before = current.totals[attribute];
@@ -885,8 +906,13 @@ final class OptimizerOverlay {
                     tooltip.add(new TextComponent("§7Selected: §f" + shown.display.getOrDefault(key, number(after))));
                 }
                 if (cap != null) {
-                    tooltip.add(new TextComponent("§7Cap: §f" + number(cap) + (over ? " §6(the selected layout is over it; only "
-                        + number(cap) + " counts)" : "")));
+                    tooltip.add(new TextComponent("§7Cap: §f" + number(cap) + (typedCap != null ? " §7(typed by you)" : " §7(automatic)")
+                        + (over ? " §6(the selected layout is over it; only " + number(cap) + " counts)" : "")));
+                    if (typedCap == null && autoCap != null) {
+                        tooltip.add(new TextComponent("§7  The game's limit " + number(autoCap.limit()) + ", minus " + number(autoCap.fromGear())
+                            + " from your gear and curios"));
+                        tooltip.add(new TextComponent("§7  (your equipped deck's " + number(autoCap.deckShare()) + " is not counted)."));
+                    }
                 }
                 tooltip.add(new TextComponent("§8Score = weight x " + (cap == null ? "total" : "min(total, cap)") + " / "
                     + number(this.problem.norms()[attribute]) + " (the best single card)"));
