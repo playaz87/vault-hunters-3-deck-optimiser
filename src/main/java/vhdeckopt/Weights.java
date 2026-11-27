@@ -11,11 +11,6 @@ import java.util.TreeMap;
 
 /** The user's settings, kept as plain JSON in config/vhdeckoptimizer.json. */
 public final class Weights {
-    /** Counts cards in the layout that give no stat of their own (resource and task cards). */
-    public static final String NON_STAT_CARDS = "vhdeckoptimizer:non_stat_cards";
-    /** Counts the socketed cores whose condition the layout meets (for example a Bounty core's resource cards). */
-    public static final String CORE_CONDITIONS = "vhdeckoptimizer:core_conditions";
-
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     /** The settings file format this version writes. Older files are brought up to date on load. */
     private static final int VERSION = 2;
@@ -42,6 +37,8 @@ public final class Weights {
     public int restarts = 0;
     /** Annealing steps for the quick first pass over every deck (one run each). */
     public int quickIterations = 2000;
+    /** A deck with a Bounty core keeps the resource cards it needs (on), or the search ignores the condition (off). */
+    public boolean aimForBounty = true;
     /** Search threads. 0 means automatic: every processor core but two, at least one. */
     public int threads = 0;
 
@@ -66,7 +63,7 @@ public final class Weights {
         if (weight != null) {
             return weight;
         }
-        return NON_STAT_CARDS.equals(attribute) ? 0.0 : this.defaultWeight;
+        return this.defaultWeight;
     }
 
     public void set(String attribute, double weight) {

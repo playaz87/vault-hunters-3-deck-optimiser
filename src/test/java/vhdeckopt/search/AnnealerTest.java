@@ -353,4 +353,80 @@ class AnnealerTest {
             new Annealer.Result(new int[]{0, 0}, 3.0));
         assertEquals(3, Annealer.agreeing(raw, merged), "two runs on the best layout, one on an equal mirror");
     }
+
+    /**
+     * Six slots. Kind 0 scores 1 a copy (6 copies). Kinds 1 and 2 are
+     * "resource" cards that score nothing (copies set per test).
+     */
+    private static final class Bounty implements Problem {
+        final int minimum;
+        final int resourceCopies;
+
+        Bounty(int minimum, int resourceCopies) {
+            this.minimum = minimum;
+            this.resourceCopies = resourceCopies;
+        }
+
+        public int slotCount() {
+            return 6;
+        }
+
+        public int kindCount() {
+            return 3;
+        }
+
+        public int available(int kind) {
+            return kind == 0 ? 6 : this.resourceCopies;
+        }
+
+        public boolean allowed(int slot, int kind) {
+            return true;
+        }
+
+        public int groupMinimum() {
+            return this.minimum;
+        }
+
+        public boolean inGroup(int kind) {
+            return kind != 0;
+        }
+
+        public int[] current() {
+            return new int[]{-1, -1, -1, -1, -1, -1};
+        }
+
+        public double score(int[] layout) {
+            double score = 0;
+            for (int kind : layout) {
+                if (kind == 0) {
+                    score += 1;
+                }
+            }
+            return score;
+        }
+    }
+
+    @Test
+    void withoutATargetResourceCardsAreLeftOut() {
+        Annealer.Result best = Annealer.run(new Bounty(0, 3), 2000, 3, 5L, () -> false, p -> {
+        }).get(0);
+        assertEquals(0, Annealer.groupCount(new Bounty(0, 3), best.layout()));
+    }
+
+    @Test
+    void aBountyTargetKeepsEnoughResourceCardsOfAnyKind() {
+        Bounty problem = new Bounty(4, 3);
+        for (Annealer.Result result : Annealer.run(problem, 2000, 4, 11L, () -> false, p -> {
+        })) {
+            assertEquals(4, Annealer.groupCount(problem, result.layout()), "exactly the target: more would cost score");
+        }
+    }
+
+    @Test
+    void keepsAsManyAsExistWhenTheTargetCannotBeMet() {
+        Bounty problem = new Bounty(5, 2);
+        Annealer.Result best = Annealer.run(problem, 2000, 3, 2L, () -> false, p -> {
+        }).get(0);
+        assertEquals(4, Annealer.groupCount(problem, best.layout()), "both copies of both resource kinds");
+    }
 }

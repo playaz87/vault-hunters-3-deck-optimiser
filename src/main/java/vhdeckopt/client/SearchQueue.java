@@ -43,6 +43,8 @@ final class SearchQueue {
         // Set on the client thread when (re)queued; read by the search threads.
         volatile Scoring scoring;
         volatile int[] required;
+        /** Resource cards to keep for a Bounty core, 0 for none or when the target is off. */
+        volatile int resourceMinimum;
         volatile double currentScore;
 
         // Guarded by the queue.
@@ -281,6 +283,7 @@ final class SearchQueue {
         }
         deck.scoring = scoring;
         deck.required = required;
+        deck.resourceMinimum = weights.aimForBounty ? deck.problem.resourceMinimum() : 0;
         deck.currentScore = scoring.score(deck.viewEvaluator.totals(deck.problem.current()));
     }
 
@@ -298,10 +301,11 @@ final class SearchQueue {
 
     /** A Problem the panel can check required cards against (it never scores). */
     static Problem problem(Deck deck) {
-        return problem(deck.problem, null, deck.scoring, deck.required);
+        return problem(deck.problem, null, deck.scoring, deck.required, deck.resourceMinimum);
     }
 
-    private static Problem problem(VaultAdapter.DeckProblem deck, VaultAdapter.Evaluator evaluator, Scoring scoring, int[] required) {
+    private static Problem problem(VaultAdapter.DeckProblem deck, VaultAdapter.Evaluator evaluator, Scoring scoring, int[] required,
+                                   int resourceMinimum) {
         return new Problem() {
             public int slotCount() {
                 return deck.slotCount();
@@ -321,6 +325,14 @@ final class SearchQueue {
 
             public int required(int kind) {
                 return required[kind];
+            }
+
+            public int groupMinimum() {
+                return resourceMinimum;
+            }
+
+            public boolean inGroup(int kind) {
+                return deck.isResource(kind);
             }
 
             public int[] current() {
@@ -445,7 +457,7 @@ final class SearchQueue {
         }
         deck.quickAssigned = true;
         VaultAdapter.Evaluator evaluator = deck.free.poll();
-        return new Unit(deck, false, 0, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required), this.generation);
+        return new Unit(deck, false, 0, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum), this.generation);
     }
 
     private Unit fullUnit(Deck deck) {
@@ -460,7 +472,7 @@ final class SearchQueue {
         }
         VaultAdapter.Evaluator evaluator = deck.free.poll();
         int restart = deck.fullAssigned++;
-        return new Unit(deck, true, restart, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required), this.generation);
+        return new Unit(deck, true, restart, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum), this.generation);
     }
 
     private void run(Unit unit) {

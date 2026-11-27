@@ -14,6 +14,8 @@ import java.util.function.DoubleConsumer;
  *
  * Required cards (Problem.required) are put into every starting layout, in
  * the slots where they cost the least score, and no move may take them out.
+ * The group target (Problem.groupMinimum, such as a Bounty core's resource
+ * cards) works the same way for any mix of the group's kinds.
  *
  * Each restart is independent, so restarts can run on several threads at once:
  * {@link #restart} runs one, {@link #merge} combines their results. A Problem
@@ -39,6 +41,8 @@ public final class Annealer {
     private final int[] current;
     /** Fewest copies of each kind a layout must hold, capped at how many exist. */
     private final int[] required;
+    /** Group cards every layout keeps: groupMinimum, or fewer if that many could not be placed. */
+    private int groupTarget;
     private final Random random;
     private final BooleanSupplier cancelled;
 
@@ -175,6 +179,17 @@ public final class Annealer {
         return agree;
     }
 
+    /** How many cards of the target group a layout holds. */
+    public static int groupCount(Problem problem, int[] layout) {
+        int count = 0;
+        for (int kind : layout) {
+            if (kind >= 0 && problem.inGroup(kind)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private void start(int[] from) {
         this.layout = from;
         this.left = new int[this.kinds];
@@ -187,7 +202,58 @@ public final class Annealer {
             }
         }
         this.placeRequired();
+        this.placeGroup();
+        // If not enough group cards fit, the search keeps as many as it managed.
+        this.groupTarget = Math.min(this.problem.groupMinimum(), groupCount(this.problem, this.layout));
         this.value = this.objective();
+    }
+
+    /**
+     * Adds group cards until the layout holds groupMinimum of them, one at a
+     * time, each into the slot where it costs the least score. A slot holding
+     * a required card that is not spare, or a group card, is never used.
+     */
+    private void placeGroup() {
+        int minimum = this.problem.groupMinimum();
+        while (minimum > 0 && groupCount(this.problem, this.layout) < minimum && !this.cancelled.getAsBoolean()) {
+            int bestSlot = -1;
+            int bestKind = -1;
+            double bestValue = Double.NEGATIVE_INFINITY;
+            for (int slot = 0; slot < this.slots; slot++) {
+                int old = this.layout[slot];
+                if (old >= 0 && (this.problem.inGroup(old) || this.used(old) <= this.required[old])) {
+                    continue;
+                }
+                int kind = this.spareGroupKind(slot);
+                if (kind < 0) {
+                    continue;
+                }
+                this.replaceUnchecked(slot, kind);
+                double next = this.objective();
+                this.replaceUnchecked(slot, old);
+                if (next > bestValue) {
+                    bestValue = next;
+                    bestSlot = slot;
+                    bestKind = kind;
+                }
+            }
+            if (bestSlot < 0) {
+                return;
+            }
+            this.replaceUnchecked(bestSlot, bestKind);
+        }
+    }
+
+    /** A group kind with a copy left that may go in this slot (the one with most copies left), or -1. */
+    private int spareGroupKind(int slot) {
+        int best = -1;
+        for (int kind = 0; kind < this.kinds; kind++) {
+            if (this.left[kind] > 0 && this.problem.inGroup(kind) && this.problem.allowed(slot, kind)
+                && (best < 0 || this.left[kind] > this.left[best])) {
+                best = kind;
+            }
+        }
+        return best;
     }
 
     /**
@@ -298,6 +364,10 @@ public final class Annealer {
             return false;
         }
         if (old >= 0 && this.used(old) <= this.required[old]) {
+            return false;
+        }
+        if (old >= 0 && this.problem.inGroup(old) && (kind < 0 || !this.problem.inGroup(kind))
+            && groupCount(this.problem, this.layout) <= this.groupTarget) {
             return false;
         }
         if (old >= 0) {

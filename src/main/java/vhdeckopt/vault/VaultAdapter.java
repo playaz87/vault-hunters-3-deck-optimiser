@@ -11,7 +11,6 @@ import iskallia.vault.core.card.CardDeck;
 import iskallia.vault.core.card.CardEntry;
 import iskallia.vault.core.card.CardPos;
 import iskallia.vault.core.card.modifier.card.CardModifier;
-import iskallia.vault.core.card.modifier.card.GreedCardModifier;
 import iskallia.vault.core.card.modifier.deck.BountyDeckModifier;
 import iskallia.vault.core.card.modifier.deck.DeckModifier;
 import iskallia.vault.core.card.modifier.deck.ISlotModifier;
@@ -63,7 +62,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.fml.loading.FMLPaths;
 import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.SlotResult;
-import vhdeckopt.Weights;
 
 /**
  * The only class that touches the Vault mod (iskallia.vault.*). Its internals
@@ -91,12 +89,16 @@ import vhdeckopt.Weights;
  *    getModifiersOfType; DeckModifier.isBetter; CardDeckItem.setCardDeck.
  *    The socketing rule copies DeckSocketAnvilRecipe.onCraft. Cores implementing
  *    ISlotModifier roll their slots when socketed.
- *  - BountyDeckModifier.test(deck): whether the layout meets a Bounty core's condition
+ *  - BountyDeckModifier.writeNbt() "resourcesNeeded": the resource cards a
+ *    Bounty core needs; the game counts cards whose entries have the
+ *    "Resource" group (Card.hasGroup)
  *  - CardDeck.addText(lines, lines.size(), flag, tick): the deck tooltip, as
  *    CardDeckItem.appendHoverText calls it
  */
 public final class VaultAdapter {
     private static final String ARCANE = "Arcane";
+    /** The card group a Bounty core counts. */
+    private static final String RESOURCE = "Resource";
 
     private VaultAdapter() {
     }
@@ -457,7 +459,9 @@ public final class VaultAdapter {
             current[slot] = card == null || card.getEntries().isEmpty() ? -1 : problem.addCard(CardItem.create(card), "This deck");
         }
         problem.current = current;
-        problem.hasCoreConditions = !live.getModifiersOfType(BountyDeckModifier.class).isEmpty();
+        for (BountyDeckModifier bounty : live.getModifiersOfType(BountyDeckModifier.class)) {
+            problem.resourceMinimum = Math.max(problem.resourceMinimum, resourcesNeeded(bounty));
+        }
         for (DeckChoice other : all) {
             // Core trials are copies of a real deck: their cards are that deck's cards, counted once.
             if (other.isPreview() || other.isCoreTrial() || other.source() == choice.source()) {
@@ -534,6 +538,15 @@ public final class VaultAdapter {
             totals.clear();
         }
         return totals;
+    }
+
+    /** The resource cards a Bounty core needs ("at least N resource cards"), from its saved data. */
+    private static int resourcesNeeded(BountyDeckModifier bounty) {
+        try {
+            return bounty.writeNbt().map(tag -> tag.getInt("resourcesNeeded")).orElse(0);
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 
     private static ItemStack equippedDeck(Player player) {
@@ -761,14 +774,16 @@ public final class VaultAdapter {
         final ItemStack stack;
         final CompoundTag key;
         final boolean arcane;
+        /** A resource card: counts towards a Bounty core's condition. */
+        final boolean resource;
         final Map<String, Integer> sources = new LinkedHashMap<>();
         int count;
-        boolean nonStat;
 
-        Kind(ItemStack stack, CompoundTag key, boolean arcane) {
+        Kind(ItemStack stack, CompoundTag key, boolean arcane, boolean resource) {
             this.stack = stack;
             this.key = key;
             this.arcane = arcane;
+            this.resource = resource;
         }
     }
 
@@ -783,10 +798,8 @@ public final class VaultAdapter {
         private final List<String> attributeKeys = new ArrayList<>();
         private double[] norms = new double[0];
         private int[] current = new int[0];
-        /** The deck holds a core with a condition on the layout (a Bounty core). */
-        private boolean hasCoreConditions;
-        /** Index of Weights.CORE_CONDITIONS in attributeKeys, or -1. */
-        private int coreConditionIndex = -1;
+        /** Resource cards the deck's Bounty core needs, or 0 without one. */
+        private int resourceMinimum;
 
         private final DeckChoice choice;
 
@@ -805,7 +818,8 @@ public final class VaultAdapter {
                 ItemStack single = stack.copy();
                 single.setCount(1);
                 index = this.kinds.size();
-                this.kinds.add(new Kind(single, tag, CardItem.getCard(stack).hasGroup(ARCANE)));
+                Card card = CardItem.getCard(stack);
+                this.kinds.add(new Kind(single, tag, card.hasGroup(ARCANE), card.hasGroup(RESOURCE)));
                 this.kindByKey.put(key, index);
             }
             Kind kind = this.kinds.get(index);
@@ -818,7 +832,6 @@ public final class VaultAdapter {
         private void indexAttributes() {
             List<Double> largest = new ArrayList<>();
             for (Kind kind : this.kinds) {
-                boolean givesStat = false;
                 try {
                     Card card = CardItem.getCard(kind.stack);
                     for (CardEntry entry : card.getEntries()) {
@@ -826,11 +839,7 @@ public final class VaultAdapter {
                         if (modifier == null) {
                             continue;
                         }
-                        if (modifier instanceof GreedCardModifier) {
-                            givesStat = true;
-                        }
                         for (VaultGearAttributeInstance<?> instance : modifier.getSnapshotAttributes(card.getTier())) {
-                            givesStat = true;
                             Integer index = this.attributeIndex.get(instance.getAttribute());
                             if (index == null) {
                                 index = this.attributeKeys.size();
@@ -844,15 +853,7 @@ public final class VaultAdapter {
                 } catch (RuntimeException e) {
                     // A card the Vault code cannot read is treated as giving nothing.
                 }
-                kind.nonStat = !givesStat;
             }
-            if (this.hasCoreConditions) {
-                this.coreConditionIndex = this.attributeKeys.size();
-                this.attributeKeys.add(Weights.CORE_CONDITIONS);
-                largest.add(1.0);
-            }
-            this.attributeKeys.add(Weights.NON_STAT_CARDS);
-            largest.add(1.0);
             this.norms = new double[largest.size()];
             for (int i = 0; i < this.norms.length; i++) {
                 this.norms[i] = largest.get(i) > 0.0 ? largest.get(i) : 1.0;
@@ -941,13 +942,19 @@ public final class VaultAdapter {
             return out;
         }
 
-        /**
-         * Attribute ids, in the order used by Evaluator.totals(). The last is
-         * Weights.NON_STAT_CARDS; Weights.CORE_CONDITIONS comes just before it
-         * when the deck holds a core with a condition.
-         */
+        /** Attribute ids, in the order used by Evaluator.totals(). */
         public List<String> attributeKeys() {
             return this.attributeKeys;
+        }
+
+        /** Resource cards the deck's Bounty core needs, or 0 if it has none. */
+        public int resourceMinimum() {
+            return this.resourceMinimum;
+        }
+
+        /** Whether this kind is a resource card (counts towards a Bounty core). */
+        public boolean isResource(int kind) {
+            return this.kinds.get(kind).resource;
         }
 
         /** Largest value a single card gives for each attribute; used to put attributes on one scale. */
@@ -1012,38 +1019,22 @@ public final class VaultAdapter {
             return this.copies[kind][n];
         }
 
-        private double place(int[] layout) {
+        private void place(int[] layout) {
             java.util.Arrays.fill(this.used, 0);
-            double nonStat = 0.0;
             for (int slot = 0; slot < layout.length; slot++) {
                 int kind = layout[slot];
-                if (kind < 0) {
-                    this.deck.setCard(this.positions[slot], null);
-                } else {
-                    this.deck.setCard(this.positions[slot], this.copy(kind, this.used[kind]++));
-                    if (this.problem.kinds.get(kind).nonStat) {
-                        nonStat += 1.0;
-                    }
-                }
+                this.deck.setCard(this.positions[slot], kind < 0 ? null : this.copy(kind, this.used[kind]++));
             }
-            return nonStat;
         }
 
         /** Attribute totals for a layout, indexed like DeckProblem.attributeKeys(). */
         public double[] totals(int[] layout) {
             double[] totals = new double[this.problem.attributeKeys.size()];
-            totals[totals.length - 1] = this.place(layout);
+            this.place(layout);
             for (VaultGearAttributeInstance<?> instance : this.deck.getSnapshotAttributes()) {
                 Integer index = this.problem.attributeIndex.get(instance.getAttribute());
                 if (index != null) {
                     totals[index] += numeric(instance.getValue());
-                }
-            }
-            if (this.problem.coreConditionIndex >= 0) {
-                for (BountyDeckModifier bounty : this.deck.getModifiersOfType(BountyDeckModifier.class)) {
-                    if (bounty.test(this.deck)) {
-                        totals[this.problem.coreConditionIndex] += 1.0;
-                    }
                 }
             }
             return totals;
