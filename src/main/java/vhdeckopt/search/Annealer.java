@@ -14,6 +14,10 @@ import java.util.function.DoubleConsumer;
  *
  * Required cards (Problem.required) are put into every starting layout, in
  * the slots where they cost the least score, and no move may take them out.
+ *
+ * Each restart is independent, so restarts can run on several threads at once:
+ * {@link #restart} runs one, {@link #merge} combines their results. A Problem
+ * is used by one thread at a time; give each thread its own.
  */
 public final class Annealer {
     public record Result(int[] layout, double score) {
@@ -21,6 +25,13 @@ public final class Annealer {
 
     /** Tiny preference for layouts that need fewer cards moved, to break ties. */
     private static final double CHANGE_PENALTY = 1.0e-6;
+    /**
+     * Tiny preference for filled slots, larger than CHANGE_PENALTY: an empty
+     * slot never beats a card that costs nothing (an arcane card nothing else
+     * can replace, say), even though filling it counts as a change. Swapping
+     * one card for another that scores the same is still not worth a move.
+     */
+    private static final double FILL_BONUS = 2.0e-6;
 
     private final Problem problem;
     private final int slots;
@@ -72,23 +83,50 @@ public final class Annealer {
         return missing;
     }
 
+    /** Runs every restart one after another on this thread. */
     public static List<Result> run(Problem problem, int iterations, int restarts, long seed,
                                    BooleanSupplier cancelled, DoubleConsumer progress) {
-        Annealer annealer = new Annealer(problem, seed, cancelled);
         List<Result> found = new ArrayList<>();
-        if (annealer.slots == 0) {
+        if (problem.slotCount() == 0) {
             return found;
         }
-        for (int restart = 0; restart < restarts && !cancelled.getAsBoolean(); restart++) {
-            final int r = restart;
-            annealer.start(restart == 0 ? annealer.current.clone() : annealer.randomLayout());
-            int[] best = annealer.anneal(iterations, done -> progress.accept((r + 0.9 * done) / restarts));
-            annealer.start(best);
-            annealer.greedy();
-            progress.accept((r + 1.0) / restarts);
-            int[] result = annealer.layout.clone();
-            if (found.stream().noneMatch(other -> Arrays.equals(other.layout, result))) {
-                found.add(new Result(result, annealer.value));
+        for (int r = 0; r < restarts && !cancelled.getAsBoolean(); r++) {
+            final int done = r;
+            found.add(restart(problem, iterations, r, seed, cancelled, p -> progress.accept((done + p) / restarts)));
+        }
+        progress.accept(1.0);
+        return merge(problem, found);
+    }
+
+    /**
+     * One restart: restart 0 starts from the deck as it is, the others from a
+     * random layout. Returns the layout found with its internal objective (not
+     * yet the plain score: pass the results to {@link #merge}).
+     */
+    public static Result restart(Problem problem, int iterations, int index, long seed,
+                                 BooleanSupplier cancelled, DoubleConsumer progress) {
+        Annealer annealer = new Annealer(problem, seed + 7919L * index, cancelled);
+        if (annealer.slots == 0) {
+            return new Result(new int[0], 0.0);
+        }
+        annealer.start(index == 0 ? annealer.current.clone() : annealer.randomLayout());
+        int[] best = annealer.anneal(iterations, done -> progress.accept(0.9 * done));
+        annealer.start(best);
+        annealer.greedy();
+        progress.accept(1.0);
+        return new Result(annealer.layout.clone(), annealer.value);
+    }
+
+    /**
+     * Combines restart results: drops repeats, puts the best first and replaces
+     * the internal objective with the plain score. Calls problem.score, so run
+     * it on the thread that owns that problem.
+     */
+    public static List<Result> merge(Problem problem, List<Result> raw) {
+        List<Result> found = new ArrayList<>();
+        for (Result result : raw) {
+            if (result != null && found.stream().noneMatch(other -> Arrays.equals(other.layout, result.layout))) {
+                found.add(result);
             }
         }
         found.sort((a, b) -> Double.compare(b.score, a.score));
@@ -147,12 +185,16 @@ public final class Annealer {
 
     private double objective() {
         int changed = 0;
+        int filled = 0;
         for (int slot = 0; slot < this.slots; slot++) {
             if (this.layout[slot] != this.current[slot]) {
                 changed++;
             }
+            if (this.layout[slot] >= 0) {
+                filled++;
+            }
         }
-        return this.problem.score(this.layout) - CHANGE_PENALTY * changed;
+        return this.problem.score(this.layout) - CHANGE_PENALTY * changed + FILL_BONUS * filled;
     }
 
     private int[] randomLayout() {
