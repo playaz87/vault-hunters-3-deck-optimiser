@@ -105,6 +105,17 @@ public final class Annealer {
      */
     public static Result restart(Problem problem, int iterations, int index, long seed,
                                  BooleanSupplier cancelled, DoubleConsumer progress) {
+        return restart(problem, iterations, Integer.MAX_VALUE, index, seed, cancelled, progress);
+    }
+
+    /**
+     * As above, with at most maxSweeps passes of the final clean-up. The
+     * clean-up tries every single move (each swap, each card in each slot) and
+     * repeats until none helps; on a big deck that costs more than the run
+     * itself, so a quick run can stop it after one pass.
+     */
+    public static Result restart(Problem problem, int iterations, int maxSweeps, int index, long seed,
+                                 BooleanSupplier cancelled, DoubleConsumer progress) {
         Annealer annealer = new Annealer(problem, seed + 7919L * index, cancelled);
         if (annealer.slots == 0) {
             return new Result(new int[0], 0.0);
@@ -112,7 +123,7 @@ public final class Annealer {
         annealer.start(index == 0 ? annealer.current.clone() : annealer.randomLayout());
         int[] best = annealer.anneal(iterations, done -> progress.accept(0.9 * done));
         annealer.start(best);
-        annealer.greedy();
+        annealer.greedy(maxSweeps);
         progress.accept(1.0);
         return new Result(annealer.layout.clone(), annealer.value);
     }
@@ -340,9 +351,9 @@ public final class Annealer {
     }
 
     /** Takes any single improving move until none is left. */
-    private void greedy() {
+    private void greedy(int maxSweeps) {
         boolean improved = true;
-        while (improved && !this.cancelled.getAsBoolean()) {
+        for (int sweep = 0; improved && sweep < maxSweeps && !this.cancelled.getAsBoolean(); sweep++) {
             improved = false;
             for (int a = 0; a < this.slots; a++) {
                 for (int b = a + 1; b < this.slots; b++) {
