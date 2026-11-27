@@ -339,4 +339,18 @@ class AnnealerTest {
             assertTrue(full.score() >= quick.score() - 1.0e-12, "the full clean-up continues from where one pass stops");
         }
     }
+
+    @Test
+    void countsTheRunsThatEndedOnTheBestScore() {
+        List<Annealer.Result> raw = List.of(
+            new Annealer.Result(new int[]{1, 2}, 0.0),
+            new Annealer.Result(new int[]{2, 1}, 0.0),
+            new Annealer.Result(new int[]{1, 2}, 0.0),
+            new Annealer.Result(new int[]{0, 0}, 0.0));
+        List<Annealer.Result> merged = List.of(
+            new Annealer.Result(new int[]{1, 2}, 5.0),
+            new Annealer.Result(new int[]{2, 1}, 5.0),
+            new Annealer.Result(new int[]{0, 0}, 3.0));
+        assertEquals(3, Annealer.agreeing(raw, merged), "two runs on the best layout, one on an equal mirror");
+    }
 }

@@ -17,6 +17,11 @@ public final class Weights {
     public static final String CORE_CONDITIONS = "vhdeckoptimizer:core_conditions";
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    /** The settings file format this version writes. Older files are brought up to date on load. */
+    private static final int VERSION = 2;
+
+    /** Format of the file this was read from; 0 for files written before it was recorded. */
+    public int settingsVersion = 0;
 
     /** Weight for any attribute not listed in "weights". */
     public double defaultWeight = 1.0;
@@ -30,8 +35,11 @@ public final class Weights {
     public Map<String, Double> caps = new TreeMap<>();
     /** Annealing steps per restart. */
     public int iterations = 20000;
-    /** Independent runs; each can contribute one layout to the list. */
-    public int restarts = 6;
+    /**
+     * Independent runs per full search; each can contribute one layout to the
+     * list. 0 means automatic: one per search thread, at least 6.
+     */
+    public int restarts = 0;
     /** Annealing steps for the quick first pass over every deck (one run each). */
     public int quickIterations = 2000;
     /** Search threads. 0 means automatic: every processor core but two, at least one. */
@@ -43,6 +51,14 @@ public final class Weights {
             return this.threads;
         }
         return Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
+    }
+
+    /** How many runs a full search makes. */
+    public int restartCount() {
+        if (this.restarts > 0) {
+            return this.restarts;
+        }
+        return Math.max(6, this.threadCount());
     }
 
     public double get(String attribute) {
@@ -76,23 +92,38 @@ public final class Weights {
             try (Reader reader = Files.newBufferedReader(file)) {
                 Weights loaded = GSON.fromJson(reader, Weights.class);
                 if (loaded != null) {
-                    if (loaded.weights == null) {
-                        loaded.weights = new TreeMap<>();
-                    }
-                    if (loaded.caps == null) {
-                        loaded.caps = new TreeMap<>();
-                    }
-                    loaded.iterations = Math.max(100, loaded.iterations);
-                    loaded.restarts = Math.max(1, loaded.restarts);
-                    loaded.quickIterations = Math.max(100, loaded.quickIterations);
-                    loaded.threads = Math.max(0, loaded.threads);
-                    return loaded;
+                    return normalise(loaded);
                 }
             } catch (Exception e) {
                 // Unreadable file: fall back to defaults and leave the file alone.
             }
         }
-        return new Weights();
+        Weights fresh = new Weights();
+        fresh.settingsVersion = VERSION;
+        return fresh;
+    }
+
+    /** Fills in missing parts of settings read from a file, keeps numbers in range and updates old formats. */
+    static Weights normalise(Weights loaded) {
+        if (loaded.weights == null) {
+            loaded.weights = new TreeMap<>();
+        }
+        if (loaded.caps == null) {
+            loaded.caps = new TreeMap<>();
+        }
+        if (loaded.settingsVersion < 2) {
+            // Files from before version 2 saved the old fixed default of 6 runs;
+            // switch those to automatic (one run per thread).
+            if (loaded.restarts == 6) {
+                loaded.restarts = 0;
+            }
+            loaded.settingsVersion = VERSION;
+        }
+        loaded.iterations = Math.max(100, loaded.iterations);
+        loaded.restarts = Math.max(0, loaded.restarts);
+        loaded.quickIterations = Math.max(100, loaded.quickIterations);
+        loaded.threads = Math.max(0, loaded.threads);
+        return loaded;
     }
 
     public void save(Path file) {
