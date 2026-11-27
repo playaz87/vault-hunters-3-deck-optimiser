@@ -981,9 +981,12 @@ public final class VaultAdapter {
          * (stats, card effects, sockets and modifiers). Client thread only.
          */
         public List<Component> deckText(int[] layout) {
-            this.place(layout);
+            // Vault's text code changes some cards' own tooltip each time it runs (a task
+            // card gains another "+" per call), so the text is built from fresh cards.
+            Evaluator fresh = new Evaluator(this.problem);
+            fresh.place(layout);
             List<Component> lines = new ArrayList<>();
-            this.deck.addText(lines, lines.size(), TooltipFlag.Default.NORMAL, 0.0F);
+            fresh.deck.addText(lines, lines.size(), TooltipFlag.Default.NORMAL, 0.0F);
             return lines;
         }
 
