@@ -116,6 +116,7 @@ final class SearchQueue {
     private final int iterations;
     private final int restarts;
     private final int quickIterations;
+    private final boolean useOtherDecks;
     private final long seed = System.nanoTime();
 
     private volatile int generation;
@@ -134,6 +135,7 @@ final class SearchQueue {
         this.iterations = weights.iterations;
         this.restarts = weights.restartCount();
         this.quickIterations = weights.quickIterations;
+        this.useOtherDecks = weights.useOtherDecks;
         for (int i = 0; i < choices.size(); i++) {
             this.decks.add(new Deck(i, choices.get(i)));
         }
@@ -191,7 +193,7 @@ final class SearchQueue {
         }
         long started = System.nanoTime();
         try {
-            VaultAdapter.DeckProblem problem = VaultAdapter.capture(deck.choice, this.choices, this.spare);
+            VaultAdapter.DeckProblem problem = VaultAdapter.capture(deck.choice, this.choices, this.spare, this.useOtherDecks);
             if (problem == null) {
                 deck.captureError = "Could not read that deck.";
                 return;

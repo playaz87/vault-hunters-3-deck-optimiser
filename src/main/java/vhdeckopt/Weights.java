@@ -37,6 +37,11 @@ public final class Weights {
     public int restarts = 0;
     /** Annealing steps for the quick first pass over every deck (one run each). */
     public int quickIterations = 2000;
+    /**
+     * Offer the cards inside your other decks (equipped, inventory) as spare
+     * cards. Off by default: Apply cannot take cards out of another deck.
+     */
+    public boolean useOtherDecks = false;
     /** A deck with a Bounty core keeps the resource cards it needs (on), or the search ignores the condition (off). */
     public boolean aimForBounty = true;
     /** Search threads. 0 means automatic: every processor core but two, at least one. */
