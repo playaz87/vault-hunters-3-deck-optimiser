@@ -45,6 +45,8 @@ final class SearchQueue {
         volatile int[] required;
         /** Resource cards to keep for a Bounty core, 0 for none or when the target is off. */
         volatile int resourceMinimum;
+        /** The deck as it is holds every required card and meets the Bounty target. */
+        volatile boolean currentMeetsTargets = true;
         volatile double currentScore;
 
         // Guarded by the queue.
@@ -286,6 +288,7 @@ final class SearchQueue {
         deck.scoring = scoring;
         deck.required = required;
         deck.resourceMinimum = weights.aimForBounty ? deck.problem.resourceMinimum() : 0;
+        deck.currentMeetsTargets = meetsTargets(problem(deck), deck.problem.current());
         deck.currentScore = scoring.score(deck.viewEvaluator.totals(deck.problem.current()));
     }
 
@@ -299,6 +302,15 @@ final class SearchQueue {
             deck.free.add(deck.problem.newEvaluator());
             deck.evaluators++;
         }
+    }
+
+    /**
+     * Whether a layout holds every required card and the Bounty target's
+     * resource cards. When the deck as it is does not, a layout that does is
+     * worth showing even if it scores less.
+     */
+    static boolean meetsTargets(Problem problem, int[] layout) {
+        return Annealer.missingRequired(problem, layout) == 0 && Annealer.groupCount(problem, layout) >= problem.groupMinimum();
     }
 
     /** A Problem the panel can check required cards against (it never scores). */

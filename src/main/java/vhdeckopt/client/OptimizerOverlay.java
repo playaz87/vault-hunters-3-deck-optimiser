@@ -383,8 +383,11 @@ final class OptimizerOverlay {
         if (results == null) {
             return;
         }
-        double currentScore = this.scoring.score(this.views.get(0).totals);
         int[] now = this.problem.current();
+        // A deck missing a required card or its Bounty target is no bar to beat: list
+        // the best layouts that meet them, even if they score less than the deck now.
+        double currentScore = SearchQueue.meetsTargets(this.searched, now)
+            ? this.scoring.score(this.views.get(0).totals) : Double.NEGATIVE_INFINITY;
         List<Shortlist.Entry<int[]>> entries = new ArrayList<>();
         try {
             for (Annealer.Result result : results) {
@@ -1092,7 +1095,7 @@ final class OptimizerOverlay {
             if (deck.captureError != null) {
                 font.draw(pose, "could not read", bestX, ry, RED);
             } else if (results != null && deck.captured()) {
-                double best = deck.currentScore;
+                double best = deck.currentMeetsTargets || results.isEmpty() ? deck.currentScore : Double.NEGATIVE_INFINITY;
                 if (!results.isEmpty()) {
                     best = Math.max(best, results.get(0).score());
                 }
