@@ -172,10 +172,13 @@ which chest they came from. A double chest counts whole. Only one chest is
 read, so keep all your cores in one place. Nothing is taken out of it.
 
 Colour and efficiency cores change card values, so the trial's scores show
-what the core would really give. Cores with a condition on the layout, such as
-a Bounty core's "at least 12 resource cards", add a **Core Conditions Met**
-attribute: raise its weight, or mark the resource cards as required, to make
-the search meet it.
+what the core would really give. A Bounty core's condition ("at least 12
+resource cards") becomes a target: every layout keeps that many resource
+cards, any mix of them, and the search makes the best of the other slots. The
+panel shows it under **Required cards** as "Bounty: 9/12 resource cards", in
+green once met. Its **on**/**off** button lets the search ignore the
+condition and go for stats instead (then **Re-run**). If you know fewer
+resource cards than it needs, every layout keeps all of them.
 
 A trial is a what-if: **Apply** is off for it. Socket the core at an anvil,
 press **Best** again, and optimize the deck itself. Cores that pick their slots at random
@@ -211,13 +214,16 @@ of your cards gives for that attribute, multiplied by its weight, and summed.
 So with all weights at 1, one point is roughly "one best card's worth" of any
 attribute.
 
-Cards that give no stat themselves (resource and task cards) score nothing by
-default. Require them (see [Required cards](#required-cards)), or raise the
-weight of **Cards With No Stat** to favour them in general.
+Cards that give no stat themselves (resource and task cards) score nothing.
+Require the ones you want (see [Required cards](#required-cards)); a Bounty
+core's resource cards are kept by its target (see
+[Trying a core](#trying-a-core)).
 
 Settings are saved in `config/vhdeckoptimizer.json`: `weights`, `caps`,
 `defaultWeight`, `iterations` and `restarts` (a full search), `quickIterations`
-(the quick pass) and `threads` (0 = every processor core but two).
+(the quick pass), `threads` (0 = every processor core but two) and
+`aimForBounty` (the Bounty target's on/off). `restarts` 0 means one run per
+thread, at least 6.
 
 ## Building
 

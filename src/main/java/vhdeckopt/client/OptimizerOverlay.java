@@ -830,6 +830,46 @@ final class OptimizerOverlay {
         } else if (column > 0) {
             y += CELL + 2;
         }
+
+        // A Bounty core's condition: keep enough resource cards (on by default).
+        int needed = this.problem.resourceMinimum();
+        if (needed > 0) {
+            int have = 0;
+            int known = 0;
+            for (int kind = 0; kind < this.problem.kindCount(); kind++) {
+                if (this.problem.isResource(kind)) {
+                    known += this.problem.available(kind);
+                }
+            }
+            for (int kind : shown.layout) {
+                if (kind >= 0 && this.problem.isResource(kind)) {
+                    have++;
+                }
+            }
+            boolean on = this.weights.aimForBounty;
+            String label = "Bounty: " + have + "/" + needed + " resource cards";
+            font.draw(pose, label, x, y + 1, !on ? GREY : have >= needed ? GREEN : ORANGE);
+            int toggleX = x + font.width(label) + 4;
+            if (inside(mouseX, mouseY, x, y, LEFT_W, ROW)) {
+                List<Component> lines = new ArrayList<>();
+                lines.add(new TextComponent("The deck's Bounty core needs at least " + needed + " resource cards"));
+                lines.add(new TextComponent(on ? "§7On: every layout keeps that many (any mix), then the"
+                    : "§7Off: the search ignores the condition and goes for stats."));
+                if (on) {
+                    lines.add(new TextComponent("§7search makes the best of the other slots."));
+                }
+                lines.add(new TextComponent("§7You have " + known + " resource cards known."
+                    + (known < needed ? " §6Not enough: it keeps them all." : "")));
+                lines.add(new TextComponent("§7Click on/off to switch, then Re-run."));
+                tooltip = lines;
+            }
+            this.button(pose, toggleX, y, 22, on ? "on" : "off", mouseX, mouseY, () -> {
+                this.weights.aimForBounty = !this.weights.aimForBounty;
+                this.weights.save(this.configFile);
+                this.settingsChanged = true;
+            });
+            y += ROW + 3;
+        }
         this.requiredBottom = y;
         return tooltip;
     }
@@ -896,11 +936,6 @@ final class OptimizerOverlay {
                 tooltip = new ArrayList<>();
                 tooltip.add(new TextComponent(pretty(key)));
                 tooltip.add(new TextComponent("§8" + key));
-                if (Weights.CORE_CONDITIONS.equals(key)) {
-                    tooltip.add(new TextComponent("§7How many of the deck's cores have their condition met,"));
-                    tooltip.add(new TextComponent("§7for example a Bounty core's resource cards. Raise the"));
-                    tooltip.add(new TextComponent("§7weight until the search gives up cards to meet it."));
-                }
                 tooltip.add(new TextComponent("§7Current: §f" + current.display.getOrDefault(key, number(before))));
                 if (shown != current) {
                     tooltip.add(new TextComponent("§7Selected: §f" + shown.display.getOrDefault(key, number(after))));
@@ -1122,12 +1157,6 @@ final class OptimizerOverlay {
 
     /** "the_vault:attack_damage" becomes "Attack Damage". */
     static String pretty(String key) {
-        if (Weights.NON_STAT_CARDS.equals(key)) {
-            return "Cards With No Stat";
-        }
-        if (Weights.CORE_CONDITIONS.equals(key)) {
-            return "Core Conditions Met";
-        }
         String path = key.substring(key.indexOf(':') + 1).replace('_', ' ').replace('/', ' ');
         StringBuilder out = new StringBuilder();
         for (String word : path.split(" ")) {

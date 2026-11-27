@@ -25,6 +25,21 @@ public interface Problem {
         return 0;
     }
 
+    /**
+     * The fewest cards from the target group every layout must hold (0 = no
+     * target), for example the resource cards a Bounty core needs. Any mix of
+     * group kinds counts. Like required cards, the search fits them in even
+     * when they score nothing, and keeps as many as it can if not enough fit.
+     */
+    default int groupMinimum() {
+        return 0;
+    }
+
+    /** Whether this kind counts towards groupMinimum(). */
+    default boolean inGroup(int kind) {
+        return false;
+    }
+
     /** The layout as it is now. Must respect available() and allowed(); it need not hold the required cards. */
     int[] current();
 
