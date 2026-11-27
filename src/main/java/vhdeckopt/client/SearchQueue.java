@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.function.DoubleConsumer;
 import vhdeckopt.Weights;
 import vhdeckopt.search.Annealer;
+import vhdeckopt.search.AutoCap;
 import vhdeckopt.search.Problem;
 import vhdeckopt.search.Scoring;
 import vhdeckopt.vault.VaultAdapter;
@@ -107,6 +108,8 @@ final class SearchQueue {
     private final List<Deck> decks = new ArrayList<>();
     private final List<VaultAdapter.DeckChoice> choices;
     private final List<VaultAdapter.Sourced> spare;
+    /** Caps worked out from the game, by attribute key. */
+    private final Map<String, AutoCap> autoCaps;
     private final List<Thread> threads = new ArrayList<>();
     private final int iterations;
     private final int restarts;
@@ -122,9 +125,10 @@ final class SearchQueue {
     /** Client-thread time spent reading decks, in total. */
     private volatile long captureNanos;
 
-    SearchQueue(List<VaultAdapter.DeckChoice> choices, List<VaultAdapter.Sourced> spare, Weights weights) {
+    SearchQueue(List<VaultAdapter.DeckChoice> choices, List<VaultAdapter.Sourced> spare, Map<String, AutoCap> autoCaps, Weights weights) {
         this.choices = choices;
         this.spare = spare;
+        this.autoCaps = autoCaps;
         this.iterations = weights.iterations;
         this.restarts = weights.restartCount();
         this.quickIterations = weights.quickIterations;
@@ -265,8 +269,7 @@ final class SearchQueue {
         double[] caps = new double[keys.size()];
         for (int i = 0; i < keys.size(); i++) {
             w[i] = weights.get(keys.get(i));
-            Double cap = weights.cap(keys.get(i));
-            caps[i] = cap == null ? Double.NaN : cap;
+            caps[i] = AutoCap.capFor(weights.cap(keys.get(i)), this.autoCaps.get(keys.get(i)));
         }
         Scoring scoring = new Scoring(w, deck.problem.norms(), caps);
         int[] required = new int[deck.problem.kindCount()];

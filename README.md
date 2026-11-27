@@ -146,9 +146,14 @@ elsewhere. Click the attribute's cap cell and type the largest total that
 still counts, in the same units as the totals beside it. Leave it empty for no
 cap. A total over its cap is shown in orange with a `*`.
 
-Caps only look at the deck. Stats from your gear are not counted yet, so if
-your gear already gives some of a capped stat, set the deck's cap to what is
-left.
+The six stats the game itself limits (cooldown reduction, block chance,
+resistance, durability wear reduction, area of effect and lucky hit chance)
+get a cap automatically, shown in grey: the game's limit for you minus what
+your gear and curios already give. Your equipped deck's own share is not
+counted, since the deck being optimized takes its place. Hover the cap to see
+the sums. A cap you type (white) wins; empty it to go back to the automatic
+one. The numbers come from the copy of your stats the server sends your game,
+so they update when your gear changes and you press **Best** again.
 
 ## Trying a core
 

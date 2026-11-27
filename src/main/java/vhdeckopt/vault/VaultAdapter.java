@@ -19,9 +19,14 @@ import iskallia.vault.core.random.JavaRandom;
 import iskallia.vault.gear.attribute.VaultGearAttribute;
 import iskallia.vault.gear.attribute.VaultGearAttributeInstance;
 import iskallia.vault.gear.attribute.VaultGearModifier;
+import iskallia.vault.gear.attribute.type.VaultGearAttributeTypeMerger;
+import iskallia.vault.init.ModGearAttributes;
 import iskallia.vault.item.CardDeckItem;
 import iskallia.vault.item.CardItem;
 import iskallia.vault.item.DeckSocketItem;
+import iskallia.vault.snapshot.AttributeSnapshot;
+import iskallia.vault.snapshot.AttributeSnapshotHelper;
+import iskallia.vault.util.calc.AttributeLimitHelper;
 import java.io.Reader;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
@@ -67,6 +72,10 @@ import vhdeckopt.Weights;
  * Built against the_vault 1.18.2-21.6.1-remastered.6956. What it relies on:
  *  - CardBinderContainer: slots, CardSlot.getContainerIndex(), CardDeckInputSlot,
  *    getCurrentPage(), getTotalPages()
+ *  - AttributeLimitHelper.get*Limit(entity) and AttributeSnapshotHelper
+ *    .getSnapshot(entity).getAttributeValue(attribute, floatSum()), for the
+ *    automatic caps (ModGearAttributes COOLDOWN_REDUCTION, BLOCK, RESISTANCE,
+ *    DURABILITY_WEAR_REDUCTION, AREA_OF_EFFECT, LUCKY_HIT_CHANCE)
  *  - CardDeckItem.getCardDeck(stack); an equipped deck is found through Curios
  *  - CardItem.getCard(stack) / create(card), card NBT under the stack's "data" tag
  *  - CardDeck: getSlots, getCards, getCard, setCard, getSnapshotAttributes; new CardPos(x, y[, "Arcane"])
@@ -468,6 +477,63 @@ public final class VaultAdapter {
         }
         problem.indexAttributes();
         return problem;
+    }
+
+    /** A stat the game caps: its limit for this player, and the player's total of it from everything worn. */
+    public record GameCap(double limit, double total) {
+    }
+
+    /**
+     * CLIENT SIDE. The six stats the game caps, by attribute key: each one's
+     * limit for this player (AttributeLimitHelper: a base, plus cap bonuses
+     * from gear) and the player's current total of it. Both come from the
+     * attribute snapshot the server sends the client, which covers gear and
+     * curios, so the total includes the equipped deck. Empty if unreadable.
+     */
+    public static Map<String, GameCap> gameCaps(Player player) {
+        Map<String, GameCap> caps = new HashMap<>();
+        if (player == null) {
+            return caps;
+        }
+        try {
+            AttributeSnapshot snapshot = AttributeSnapshotHelper.getInstance().getSnapshot(player);
+            putCap(caps, snapshot, ModGearAttributes.COOLDOWN_REDUCTION, AttributeLimitHelper.getCooldownReductionLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.BLOCK, AttributeLimitHelper.getBlockChanceLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.RESISTANCE, AttributeLimitHelper.getResistanceLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.DURABILITY_WEAR_REDUCTION, AttributeLimitHelper.getDurabilityWearReductionLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.AREA_OF_EFFECT, AttributeLimitHelper.getAreaOfEffectLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.LUCKY_HIT_CHANCE, AttributeLimitHelper.getLuckyHitChanceLimit(player));
+        } catch (Throwable t) {
+            caps.clear();
+        }
+        return caps;
+    }
+
+    private static void putCap(Map<String, GameCap> caps, AttributeSnapshot snapshot, VaultGearAttribute<Float> attribute, float limit) {
+        Float total = snapshot.getAttributeValue(attribute, VaultGearAttributeTypeMerger.floatSum());
+        caps.put(String.valueOf(attribute.getRegistryName()), new GameCap(limit, total == null ? 0.0 : total));
+    }
+
+    /** The equipped deck's own stat totals, by attribute key (what it adds to the player's totals). */
+    public static Map<String, Double> equippedDeckTotals(Player player) {
+        Map<String, Double> totals = new HashMap<>();
+        if (player == null) {
+            return totals;
+        }
+        try {
+            ItemStack equipped = equippedDeck(player);
+            if (isDeck(equipped)) {
+                CardDeck deck = CardDeckItem.getCardDeck(equipped).orElse(null);
+                if (deck != null) {
+                    for (VaultGearAttributeInstance<?> instance : deck.getSnapshotAttributes()) {
+                        totals.merge(String.valueOf(instance.getAttribute().getRegistryName()), numeric(instance.getValue()), Double::sum);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            totals.clear();
+        }
+        return totals;
     }
 
     private static ItemStack equippedDeck(Player player) {
