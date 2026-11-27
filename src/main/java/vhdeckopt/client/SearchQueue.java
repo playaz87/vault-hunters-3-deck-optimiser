@@ -467,7 +467,9 @@ final class SearchQueue {
                 }
             } : p -> {
             };
-            result = Annealer.restart(unit.problem, unit.full ? this.iterations : this.quickIterations, unit.restart,
+            // A quick run gets one clean-up pass; on a big deck the full clean-up costs more than the run.
+            result = Annealer.restart(unit.problem, unit.full ? this.iterations : this.quickIterations,
+                unit.full ? Integer.MAX_VALUE : 1, unit.restart,
                 this.seed + 104729L * deck.index, () -> this.stale(unit), progress);
             if (!unit.full && !this.stale(unit)) {
                 merged = Annealer.merge(unit.problem, List.of(result));

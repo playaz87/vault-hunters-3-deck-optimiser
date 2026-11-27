@@ -327,4 +327,16 @@ class AnnealerTest {
             assertTrue(merged.get(i - 1).score() >= merged.get(i).score(), "best first");
         }
     }
+
+    @Test
+    void oneCleanUpPassIsNeverBetterThanAFullCleanUp() {
+        Grid grid = new Grid();
+        for (int r = 0; r < 4; r++) {
+            Annealer.Result quick = Annealer.restart(grid, 300, 1, r, 7L, () -> false, p -> {
+            });
+            Annealer.Result full = Annealer.restart(grid, 300, Integer.MAX_VALUE, r, 7L, () -> false, p -> {
+            });
+            assertTrue(full.score() >= quick.score() - 1.0e-12, "the full clean-up continues from where one pass stops");
+        }
+    }
 }
