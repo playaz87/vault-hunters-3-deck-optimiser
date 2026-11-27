@@ -109,10 +109,11 @@ is open:
 
 Results are kept, so switching back to a searched deck is instant. Changing a
 weight, cap or required card marks the results out of date: press **Re-run**
-to search everything again. The search leaves two processor cores for the game
-by default.
+to search everything again. The search uses half the processor threads by
+default, about one per real core: two threads sharing a core each run at half
+speed, so more threads only make each run slower.
 
-If most runs of a full search end on the same best score ("15/22" under
+If most runs of a full search end on the same best score ("8/12" under
 **Agreed**), longer runs are very unlikely to find better. Scattered runs
 mean `iterations` could be raised for that deck.
 
@@ -224,7 +225,7 @@ core's resource cards are kept by its target (see
 
 Settings are saved in `config/vhdeckoptimizer.json`: `weights`, `caps`,
 `defaultWeight`, `iterations` and `restarts` (a full search), `quickIterations`
-(the quick pass), `threads` (0 = every processor core but two) and
+(the quick pass), `threads` (0 = half the processor threads) and
 `aimForBounty` (the Bounty target's on/off) and `useOtherDecks` (cards from
 your other decks, off by default). `restarts` 0 means one run per
 thread, at least 6.

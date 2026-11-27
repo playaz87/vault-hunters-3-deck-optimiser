@@ -44,7 +44,11 @@ public final class Weights {
     public boolean useOtherDecks = false;
     /** A deck with a Bounty core keeps the resource cards it needs (on), or the search ignores the condition (off). */
     public boolean aimForBounty = true;
-    /** Search threads. 0 means automatic: every processor core but two, at least one. */
+    /**
+     * Search threads. 0 means automatic: half the processor threads, about one
+     * per real core (two threads sharing a core each run at about half speed,
+     * so more threads only make each run slower), at least one.
+     */
     public int threads = 0;
 
     /** How many search threads to use. */
@@ -52,7 +56,7 @@ public final class Weights {
         if (this.threads > 0) {
             return this.threads;
         }
-        return Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
+        return Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
     }
 
     /** How many runs a full search makes. */
