@@ -106,6 +106,12 @@ final class BestPanel {
     private List<Component> shownText = List.of();
 
     private List<Component> tooltip;
+    /** How far the preview's deck text is scrolled, and what it was scrolled for (reset when the preview changes). */
+    private int textScroll;
+    private String textScrollFor = "";
+    /** Whether the preview's text box was drawn this frame, and where (for the mouse wheel). */
+    private int textBoxRows;
+    private int textBoxLines;
 
     BestPanel(BinderCache cache) {
         this.cache = cache;
@@ -346,7 +352,17 @@ final class BestPanel {
     }
 
     boolean scroll(AbstractContainerScreen<?> screen, double delta, double mouseX, double mouseY) {
-        return BinderLayout.isPlaced(screen) && this.strip.scroll(delta, mouseX, mouseY, screen);
+        if (!BinderLayout.isPlaced(screen)) {
+            return false;
+        }
+        if (inside(mouseX, mouseY, BinderLayout.previewLeft(screen), BinderLayout.statsTop(screen),
+            BinderLayout.previewRight(screen) - BinderLayout.previewLeft(screen), BinderLayout.vaultBottom(screen) - BinderLayout.statsTop(screen))) {
+            if (this.textBoxLines > this.textBoxRows) {
+                this.textScroll -= (int) Math.signum(delta);
+            }
+            return true;
+        }
+        return this.strip.scroll(delta, mouseX, mouseY, screen);
     }
 
     /** Whether the mouse is over anything of ours. */
@@ -530,20 +546,9 @@ final class BestPanel {
      */
     private void drawTypePreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, SearchQueue queue, SearchQueue.Deck deck,
                                  Double activeScore, int mouseX, int mouseY) {
-        // The marker beside the binder's deck slot: which type is previewed; click to hide it.
-        int mx = screen.getGuiLeft() + BinderLayout.MARKER_X;
-        int my = screen.getGuiTop() + BinderLayout.MARKER_Y;
-        int ms = BinderLayout.MARKER_SIZE;
-        GuiComponent.fill(pose, mx, my, mx + ms, my + ms, BinderLayout.GOLD);
-        GuiComponent.fill(pose, mx + 1, my + 1, mx + ms - 1, my + ms - 1, 0xFF2A2B33);
-        this.renderItem(deck.choice.icon(), mx + (ms - 16) / 2, my + (ms - 16) / 2, 1.0F);
-        this.regions.add(new Region(mx, my, ms, ms, () -> {
-            OptimizerOverlay.click();
-            this.selectedType = "";
-        }));
-        if (inside(mouseX, mouseY, mx, my, ms, ms)) {
-            this.tooltip = List.of(new TextComponent("Previewing " + typeName(deck.choice)), new TextComponent("§7Click to hide the preview."));
-        }
+        this.scrollFor("type:" + deck.choice.type());
+        this.drawMarker(pose, screen, deck.choice.icon(), BinderLayout.GOLD, "Previewing " + typeName(deck.choice), () -> this.selectedType = "",
+            mouseX, mouseY);
 
         Gain gain = gain(deck, activeScore);
         this.drawNameLine(pose, font, screen, deck.choice.icon(), typeName(deck.choice), GOLD, gain.text(), gain.colour(), BinderLayout.GOLD);
@@ -564,6 +569,9 @@ final class BestPanel {
      */
     private void drawLayoutPreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, ActiveStrip.LayoutPreview preview,
                                    int mouseX, int mouseY) {
+        this.scrollFor("layout:" + preview.number());
+        this.drawMarker(pose, screen, preview.icon(), BinderLayout.CYAN, "Previewing layout #" + preview.number() + " of your deck",
+            this.strip::clearPreview, mouseX, mouseY);
         String gainText = (preview.gain() >= 0 ? "+" : "") + OptimizerOverlay.number(preview.gain())
             + " (" + preview.moves() + (preview.moves() == 1 ? " move)" : " moves)");
         this.drawNameLine(pose, font, screen, preview.icon(), "Layout #" + preview.number(), CYAN, gainText,
@@ -573,6 +581,36 @@ final class BestPanel {
             changed[slot] = preview.layout()[slot] != preview.current()[slot];
         }
         this.drawMirror(pose, font, screen, preview.problem(), preview.layout(), changed, BinderLayout.CYAN, preview.text(), mouseX, mouseY);
+    }
+
+    /**
+     * The square under the old Best button, beside the binder's deck slot:
+     * what the preview shows (gold for a deck type, blue for a layout of your
+     * deck). Clicking it hides the preview.
+     */
+    private void drawMarker(PoseStack pose, AbstractContainerScreen<?> screen, ItemStack icon, int edge, String what, Runnable hide,
+                            int mouseX, int mouseY) {
+        int mx = screen.getGuiLeft() + BinderLayout.MARKER_X;
+        int my = screen.getGuiTop() + BinderLayout.MARKER_Y;
+        int ms = BinderLayout.MARKER_SIZE;
+        GuiComponent.fill(pose, mx, my, mx + ms, my + ms, edge);
+        GuiComponent.fill(pose, mx + 1, my + 1, mx + ms - 1, my + ms - 1, 0xFF2A2B33);
+        this.renderItem(icon, mx + (ms - 16) / 2, my + (ms - 16) / 2, 1.0F);
+        this.regions.add(new Region(mx, my, ms, ms, () -> {
+            OptimizerOverlay.click();
+            hide.run();
+        }));
+        if (inside(mouseX, mouseY, mx, my, ms, ms)) {
+            this.tooltip = List.of(new TextComponent(what), new TextComponent("§7Click to hide the preview."));
+        }
+    }
+
+    /** A different preview starts its text at the top. */
+    private void scrollFor(String what) {
+        if (!what.equals(this.textScrollFor)) {
+            this.textScrollFor = what;
+            this.textScroll = 0;
+        }
     }
 
     /** The line under our stats box: an icon, a name, and a number after it. */
@@ -650,26 +688,32 @@ final class BestPanel {
             font.draw(pose, "Searching...", fx + 7, fy - 10, GREY);
         }
 
+        // Its text, in a box like Vault's: a scroll bar on the right when it runs long; the wheel scrolls it.
         GuiComponent.fill(pose, left, statsTop, right, statsBottom, edge);
         GuiComponent.fill(pose, left + 1, statsTop + 1, right - 1, statsBottom - 1, 0xFFC6C6C6);
-        GuiComponent.fill(pose, left + 6, statsTop + 6, right - 6, statsBottom - 6, 0xFF8B8B8B);
-        int textW = right - left - 16;
+        int barX = right - 6 - 8;
+        GuiComponent.fill(pose, left + 6, statsTop + 6, barX - 2, statsBottom - 6, 0xFF8B8B8B);
+        int textW = barX - 2 - (left + 9) - 2;
         List<FormattedCharSequence> lines = new ArrayList<>();
         for (Component line : text) {
             lines.addAll(font.split(line, textW));
         }
         int rows = Math.max(1, (statsBottom - 6 - (statsTop + 9)) / 10);
-        boolean cut = lines.size() > rows;
-        for (int row = 0; row < Math.min(rows, lines.size()); row++) {
-            int ty = statsTop + 9 + row * 10;
-            if (cut && row == rows - 1) {
-                font.draw(pose, "... (hover for the rest)", left + 9, ty, 0xD0D0D0);
-            } else {
-                font.draw(pose, lines.get(row), left + 9, ty, WHITE);
-            }
+        this.textBoxRows = rows;
+        this.textBoxLines = lines.size();
+        this.textScroll = Math.max(0, Math.min(this.textScroll, Math.max(0, lines.size() - rows)));
+        for (int row = 0; row < rows && row + this.textScroll < lines.size(); row++) {
+            font.draw(pose, lines.get(row + this.textScroll), left + 9, statsTop + 9 + row * 10, WHITE);
         }
-        if (cut && inside(mouseX, mouseY, left, statsTop, right - left, statsBottom - statsTop)) {
-            this.tooltip = new ArrayList<>(text);
+        int trackTop = statsTop + 6;
+        int trackH = statsBottom - 6 - trackTop;
+        GuiComponent.fill(pose, barX, trackTop, barX + 8, trackTop + trackH, 0xFF6E6E6E);
+        if (lines.size() > rows) {
+            int thumbH = Math.max(8, trackH * rows / lines.size());
+            int thumbY = trackTop + (trackH - thumbH) * this.textScroll / Math.max(1, lines.size() - rows);
+            GuiComponent.fill(pose, barX, thumbY, barX + 8, thumbY + thumbH, 0xFF555555);
+            GuiComponent.fill(pose, barX, thumbY, barX + 7, thumbY + thumbH - 1, 0xFFDDDDDD);
+            GuiComponent.fill(pose, barX + 1, thumbY + 1, barX + 7, thumbY + thumbH - 1, 0xFFC6C6C6);
         }
     }
 
