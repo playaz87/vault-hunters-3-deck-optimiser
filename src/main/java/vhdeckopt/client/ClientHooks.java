@@ -214,8 +214,6 @@ public final class ClientHooks {
             overlay.render(pose, screen, event.getMouseX(), event.getMouseY());
             return;
         }
-        // The selected layout's moves, over Vault's own deck area (above its cards, below tooltips).
-        BEST.renderOver(pose, screen);
         int x = screen.getGuiLeft() + BUTTON_X;
         int y = screen.getGuiTop() + BUTTON_Y;
         boolean hover = overButton(screen, event.getMouseX(), event.getMouseY());

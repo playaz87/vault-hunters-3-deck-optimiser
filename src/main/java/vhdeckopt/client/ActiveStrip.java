@@ -1,6 +1,5 @@
 package vhdeckopt.client;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -14,7 +13,6 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextComponent;
 import net.minecraft.util.FormattedCharSequence;
-import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import vhdeckopt.Network;
 import vhdeckopt.Weights;
@@ -28,7 +26,7 @@ import vhdeckopt.vault.VaultAdapter;
  * The strip above the binder, about your Active deck (the one in the binder's
  * slot, else your equipped deck): its stats, its best layouts and Apply, and a
  * status column. Blue marks everything about the Active deck: the layout list,
- * the "Now -> #n" column and the moves marked on Vault's own deck area.
+ * the "Now -> #n" column and a layout of it shown in the preview.
  *
  * Stats: the weights and caps every search uses, saved for both panels. "All"
  * lists every stat a card can give; "Active" only the weighted ones your deck
@@ -37,10 +35,11 @@ import vhdeckopt.vault.VaultAdapter;
  * lights Re-run; nothing searches again until you press it.
  *
  * Best layouts: your deck as it is, then up to three better layouts. Clicking
- * one marks its moves on Vault's deck area: an outline on each slot that
- * changes, with the card going in shown small in its corner. Apply moves the
- * cards for the selected layout, after a second click to confirm, and only
- * for the deck in the binder's slot: never a previewed type.
+ * one shows it in the preview beside Vault's deck area, in blue, with every
+ * slot that changes outlined; Vault's own deck area is left alone and always
+ * shows the deck as it is. Apply moves the cards for the picked layout (#1 if
+ * none is picked), after a second click to confirm, and only for the deck in
+ * the binder's slot: never while a deck type is previewed.
  */
 final class ActiveStrip {
     private static final int WHITE = 0xFFFFFF;
@@ -53,7 +52,6 @@ final class ActiveStrip {
     private static final int CYAN = BinderLayout.CYAN & 0xFFFFFF;
     private static final int ROW = 11;
     private static final int MAX_LAYOUTS = 3;
-    private static final int CELL = 18;
     private static final int KEY_ESCAPE = 256;
     private static final int KEY_ENTER = 257;
     private static final int KEY_KEYPAD_ENTER = 335;
@@ -72,6 +70,11 @@ final class ActiveStrip {
     private record View(int[] layout, double[] totals, Map<String, String> display, int changes) {
     }
 
+    /** What the preview shows for a picked layout of your deck. */
+    record LayoutPreview(VaultAdapter.DeckProblem problem, int[] layout, int[] current, List<Component> text, ItemStack icon,
+                         int number, double gain, int moves) {
+    }
+
     private final Minecraft mc = Minecraft.getInstance();
     private final BestPanel owner;
     private final List<Region> regions = new ArrayList<>();
@@ -83,7 +86,11 @@ final class ActiveStrip {
     private VaultAdapter.Evaluator evaluator;
     private Scoring scoring;
     private List<Integer> numericOrder = List.of();
+    /** The layout shown in the preview (1 to 3), or 0 for none. */
     private int selected;
+    private int textFor = -1;
+    private int textVersion = -1;
+    private List<Component> selectedText = List.of();
     private int hiddenTies;
     private int scroll;
     private String error;
@@ -110,6 +117,7 @@ final class ActiveStrip {
         this.problem = null;
         this.views.clear();
         this.selected = 0;
+        this.textFor = -1;
         this.applyArmed = false;
         this.editKey = null;
     }
@@ -178,7 +186,49 @@ final class ActiveStrip {
         } catch (RuntimeException e) {
             this.error = "Could not show the layouts: " + e;
         }
-        this.selected = this.views.size() > 1 ? 1 : 0;
+        if (this.selected >= this.views.size()) {
+            this.selected = 0;
+        }
+    }
+
+    /** The layout Apply and the Now column go by: the picked one, else #1, else your deck as it is (0). */
+    private int target() {
+        return this.selected > 0 && this.selected < this.views.size() ? this.selected : this.views.size() > 1 ? 1 : 0;
+    }
+
+    /** The picked layout for the preview, or null when none is picked. */
+    LayoutPreview preview() {
+        if (this.selected <= 0 || this.selected >= this.views.size() || this.problem == null) {
+            return null;
+        }
+        View view = this.views.get(this.selected);
+        if (this.textFor != this.selected || this.textVersion != this.shownVersion) {
+            this.textFor = this.selected;
+            this.textVersion = this.shownVersion;
+            try {
+                this.selectedText = this.evaluator.deckText(view.layout());
+            } catch (RuntimeException e) {
+                this.selectedText = List.of(new TextComponent("Could not build the deck's text: " + e));
+            }
+        }
+        double gain = this.scoring.score(view.totals()) - this.scoring.score(this.views.get(0).totals());
+        ItemStack icon = this.owner.queue() == null || this.owner.activeIndex() < 0 ? ItemStack.EMPTY
+            : this.owner.queue().deck(this.owner.activeIndex()).choice.icon();
+        return new LayoutPreview(this.problem, view.layout(), this.problem.current(), this.selectedText, icon, this.selected, gain, view.changes());
+    }
+
+    /** Hides a layout preview: a deck type is being previewed instead. */
+    void clearPreview() {
+        this.selected = 0;
+    }
+
+    private void pick(int index) {
+        if (index == 0 || index == this.selected) {
+            this.selected = 0;
+        } else {
+            this.selected = index;
+            this.owner.clearTypePreview();
+        }
     }
 
     private View view(int[] layout) {
@@ -422,7 +472,7 @@ final class ActiveStrip {
                 : List.of(new TextComponent("Search again"), new TextComponent("§7Lights up once a weight or cap has changed."));
         }
         y += 18;
-        font.draw(pose, this.editKey != null ? "Enter saves, Esc cancels. Empty cap: none." : "Click a weight or cap to type it.", x, y, GREY);
+        font.draw(pose, this.editKey != null ? "Enter saves, Esc cancels." : "Click a weight or cap to type it.", x, y, GREY);
         y += 12;
 
         if (this.problem == null) {
@@ -436,11 +486,12 @@ final class ActiveStrip {
         int capX = plusX + 9;
         int valueX = capX + 28;
         View current = this.views.isEmpty() ? null : this.views.get(0);
-        View shown = this.views.isEmpty() ? null : this.views.get(Math.min(this.selected, this.views.size() - 1));
+        int target = this.target();
+        View shown = this.views.isEmpty() ? null : this.views.get(target);
         font.draw(pose, "Stat", x, y, WHITE);
         font.draw(pose, "Weight", weightX - 4, y, WHITE);
         font.draw(pose, "Cap", capX + 4, y, WHITE);
-        String head = shown == null || shown == current ? "Now" : "Now → #" + this.selected;
+        String head = shown == null || shown == current ? "Now" : "Now → #" + target;
         font.draw(pose, head, valueX, y, CYAN);
         y += ROW + 1;
 
@@ -484,13 +535,13 @@ final class ActiveStrip {
                 String values = shown == current ? OptimizerOverlay.number(before)
                     : OptimizerOverlay.number(before) + "→" + OptimizerOverlay.number(after);
                 int colour = over ? ORANGE : after > before ? GREEN : after < before ? RED : GREY;
-                this.small(pose, font, values + (over ? "*" : ""), valueX, ry + 1, colour, x + w - valueX);
+                this.small(pose, font, values + (over ? "*" : ""), valueX, ry + 1, colour, x + w - 4 - valueX);
                 if (hover && !inside(mouseX, mouseY, minusX, ry - 1, valueX - minusX, ROW)) {
                     List<Component> lines = new ArrayList<>();
                     lines.add(new TextComponent(OptimizerOverlay.pretty(key)));
                     lines.add(new TextComponent("§7Now: §f" + current.display().getOrDefault(key, OptimizerOverlay.number(before))));
                     if (shown != current) {
-                        lines.add(new TextComponent("§7Layout #" + this.selected + ": §f" + shown.display().getOrDefault(key, OptimizerOverlay.number(after))));
+                        lines.add(new TextComponent("§7Layout #" + target + ": §f" + shown.display().getOrDefault(key, OptimizerOverlay.number(after))));
                     }
                     if (cap != null) {
                         lines.add(new TextComponent("§7Cap: §f" + OptimizerOverlay.number(cap) + (typedCap != null ? " §7(typed by you)" : " §7(automatic)")
@@ -507,8 +558,13 @@ final class ActiveStrip {
             }
         }
         if (rows.size() > visible) {
-            String more = (this.scroll + 1) + "-" + Math.min(rows.size(), this.scroll + visible) + " of " + rows.size();
-            this.small(pose, font, more, x + w - font.width(more) * 0.75F, 9, DIM, w);
+            // A scroll bar down the right edge: there is more below (or above).
+            int barTop = y - 1;
+            int barH = visible * ROW;
+            int thumbH = Math.max(6, barH * visible / rows.size());
+            int thumbY = barTop + (barH - thumbH) * this.scroll / Math.max(1, rows.size() - visible);
+            GuiComponent.fill(pose, x + w - 2, barTop, x + w, barTop + barH, 0xFF2B2B33);
+            GuiComponent.fill(pose, x + w - 2, thumbY, x + w, thumbY + thumbH, 0xFF9A9AA8);
         }
     }
 
@@ -542,8 +598,9 @@ final class ActiveStrip {
         for (int i = 0; i < this.views.size(); i++) {
             View view = this.views.get(i);
             boolean hover = inside(mouseX, mouseY, x - 2, y - 1, w + 4, ROW);
-            if (i == this.selected || hover) {
-                GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, i == this.selected ? 0x405BC8E8 : 0x20FFFFFF);
+            boolean picked = i > 0 && i == this.selected;
+            if (picked || hover) {
+                GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? 0x405BC8E8 : 0x20FFFFFF);
             }
             double score = this.scoring.score(view.totals());
             font.draw(pose, i == 0 ? "Current" : "#" + i, x, y, WHITE);
@@ -556,7 +613,10 @@ final class ActiveStrip {
                 font.draw(pose, moves, x + w - font.width(moves), y, GREY);
             }
             final int index = i;
-            this.regions.add(new Region(x - 2, y - 1, w + 4, ROW, () -> this.selected = index));
+            this.regions.add(new Region(x - 2, y - 1, w + 4, ROW, () -> this.pick(index)));
+            if (hover && i > 0) {
+                this.tooltip = List.of(new TextComponent(i == this.selected ? "Click to hide it from the preview." : "Click to see it in the preview."));
+            }
             y += ROW;
         }
         if (deck.full == null) {
@@ -580,8 +640,8 @@ final class ActiveStrip {
             }
             y += ROW;
         }
-        if (this.selected > 0) {
-            font.draw(pose, font.plainSubstrByWidth("Its moves are marked on your deck below.", w), x, y + 2, DIM);
+        if (this.views.size() > 1 && this.selected == 0) {
+            font.draw(pose, font.plainSubstrByWidth("Click one to see it in the preview.", w), x, y + 2, DIM);
         }
         if (this.error != null) {
             font.draw(pose, font.plainSubstrByWidth(this.error, w), x, bottom - 36, RED);
@@ -592,10 +652,13 @@ final class ActiveStrip {
     /** Apply: only for a better layout of the deck in the binder's slot, once its full search is done. */
     private void drawApply(PoseStack pose, Font font, int x, int y, int w, SearchQueue.Deck deck, int mouseX, int mouseY) {
         int h = 18;
-        View target = this.selected > 0 && this.selected < this.views.size() ? this.views.get(this.selected) : null;
+        int number = this.target();
+        View target = number > 0 ? this.views.get(number) : null;
         String why = null;
         if (target == null) {
-            why = this.views.size() > 1 ? "Pick a layout first." : "Nothing better to apply.";
+            why = "Nothing better to apply.";
+        } else if (this.owner.typePreviewed()) {
+            why = "A deck type is in the preview: Apply only rearranges your deck. Hide the preview first.";
         } else if (deck.full == null) {
             why = "Wait for the search to finish.";
         } else if (!this.problem.inBinder()) {
@@ -611,14 +674,14 @@ final class ActiveStrip {
         if (why == null) {
             double gain = this.scoring.score(target.totals()) - this.scoring.score(this.views.get(0).totals());
             String label = this.applyArmed ? "Confirm: move " + target.changes() + " slots"
-                : "Apply #" + this.selected + " §a+" + OptimizerOverlay.number(gain) + " §7(" + target.changes()
+                : "Apply #" + number + " §a+" + OptimizerOverlay.number(gain) + " §7(" + target.changes()
                 + (target.changes() == 1 ? " move)" : " moves)");
             GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : BinderLayout.CYAN);
             GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, hover ? 0xFF4A4E60 : 0xFF3B3E4E);
             font.draw(pose, label, x + (w - font.width(label)) / 2.0F, y + 5, WHITE);
             this.regions.add(new Region(x, y, w, h, () -> this.apply(target)));
             if (hover) {
-                this.tooltip = List.of(new TextComponent("Have the server move the cards into layout #" + this.selected),
+                this.tooltip = List.of(new TextComponent("Have the server move the cards into layout #" + number),
                     new TextComponent("§7Cards come from the deck, the binder and your inventory."),
                     new TextComponent("§7Cards leaving the deck go into the binder."),
                     new TextComponent("§7Everything moves or nothing does. Click twice to confirm."));
@@ -669,73 +732,6 @@ final class ActiveStrip {
         }
     }
 
-    /**
-     * Over Vault's own deck area: the selected layout's moves. Each slot that
-     * changes gets a blue outline, with the card going in shown small in its
-     * corner (a dark square when the slot empties). Drawn after Vault, above
-     * its cards. Only for the deck in the binder's slot.
-     */
-    void renderMoves(PoseStack pose, AbstractContainerScreen<?> screen) {
-        if (this.problem == null || !this.problem.inBinder() || this.selected <= 0 || this.selected >= this.views.size()
-            || !(this.owner.menu() instanceof iskallia.vault.container.CardBinderContainer binder)) {
-            return;
-        }
-        List<? extends Slot> deckSlots = binder.getDeckSlots();
-        int minSlotX = Integer.MAX_VALUE;
-        int minSlotY = Integer.MAX_VALUE;
-        for (Slot slot : deckSlots) {
-            if (slot.isActive()) {
-                minSlotX = Math.min(minSlotX, slot.x);
-                minSlotY = Math.min(minSlotY, slot.y);
-            }
-        }
-        if (minSlotX == Integer.MAX_VALUE) {
-            return;
-        }
-        int minX = Integer.MAX_VALUE;
-        int minY = Integer.MAX_VALUE;
-        for (int slot = 0; slot < this.problem.slotCount(); slot++) {
-            minX = Math.min(minX, this.problem.slotX(slot));
-            minY = Math.min(minY, this.problem.slotY(slot));
-        }
-        int[] layout = this.views.get(this.selected).layout();
-        int[] now = this.problem.current();
-        for (int slot = 0; slot < layout.length; slot++) {
-            if (layout[slot] == now[slot]) {
-                continue;
-            }
-            int sx = minSlotX + (this.problem.slotX(slot) - minX) * CELL;
-            int sy = minSlotY + (this.problem.slotY(slot) - minY) * CELL;
-            if (!hasSlotAt(deckSlots, sx, sy)) {
-                continue;
-            }
-            int x = screen.getGuiLeft() + sx;
-            int y = screen.getGuiTop() + sy;
-            // Above Vault's cards (about z 100-150), below tooltips (z 400).
-            pose.pushPose();
-            pose.translate(0.0, 0.0, 180.0);
-            GuiComponent.fill(pose, x - 1, y - 1, x + 17, y, BinderLayout.CYAN);
-            GuiComponent.fill(pose, x - 1, y + 16, x + 17, y + 17, BinderLayout.CYAN);
-            GuiComponent.fill(pose, x - 1, y, x, y + 16, BinderLayout.CYAN);
-            GuiComponent.fill(pose, x + 16, y, x + 17, y + 16, BinderLayout.CYAN);
-            GuiComponent.fill(pose, x + 8, y + 8, x + 17, y + 17, BinderLayout.CYAN);
-            GuiComponent.fill(pose, x + 9, y + 9, x + 16, y + 16, 0xFF1C1D23);
-            pose.popPose();
-            if (layout[slot] >= 0) {
-                this.renderItem(this.problem.kindStack(layout[slot]), x + 9, y + 9, 0.4375F, 100.0F);
-            }
-        }
-    }
-
-    private static boolean hasSlotAt(List<? extends Slot> slots, int x, int y) {
-        for (Slot slot : slots) {
-            if (slot.isActive() && slot.x == x && slot.y == y) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // ---- Small drawing helpers ----
 
     private void button(PoseStack pose, Font font, int x, int y, int w, String label, boolean on, int mouseX, int mouseY, Runnable action) {
@@ -780,19 +776,5 @@ final class ActiveStrip {
 
     private static boolean inside(double mouseX, double mouseY, int x, int y, int w, int h) {
         return mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
-    }
-
-    private void renderItem(ItemStack stack, int x, int y, float scale, float z) {
-        if (stack == null || stack.isEmpty()) {
-            return;
-        }
-        PoseStack view = RenderSystem.getModelViewStack();
-        view.pushPose();
-        view.translate(x, y, z);
-        view.scale(scale, scale, 1.0F);
-        RenderSystem.applyModelViewMatrix();
-        this.mc.getItemRenderer().renderAndDecorateItem(stack, 0, 0);
-        view.popPose();
-        RenderSystem.applyModelViewMatrix();
     }
 }
