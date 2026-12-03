@@ -53,7 +53,14 @@ allowed there.
    are always included.
 3. Press **Best** (under the deck slot).
 
-The panel shows:
+The binder screen itself is slid to the bottom-right corner, above the row
+where JEI keeps its two buttons. That leaves a column on the left, a strip
+above the binder and room to the left of the binder's deck area, where the
+new panel is being built (for now these are empty, labelled boxes; clicks on
+them never reach the binder). Everything in the binder works as before. On a
+screen too small for this, the binder stays where the game puts it.
+
+Until the new panel is finished, **Best** opens the old one. The panel shows:
 
 - **Buttons** along the top: **Re-run** (search again with changed settings),
   **Deck stats** / **Weights** (switch the right-hand side), **All decks**

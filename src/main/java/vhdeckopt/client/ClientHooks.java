@@ -18,7 +18,8 @@ import vhdeckopt.Network;
 import vhdeckopt.vault.VaultAdapter;
 
 /**
- * Hooks the Card Binder screen from outside: draws one extra button on it,
+ * Hooks the Card Binder screen from outside: slides it to the bottom-right
+ * corner and draws our boxes around it (see BinderLayout), draws one extra button on it,
  * outlines required cards and lets Alt+click mark them, and, while the
  * optimizer is open, draws that instead of the binder and swallows input. The
  * binder container itself stays open and untouched. Sent to the server: a
@@ -59,6 +60,7 @@ public final class ClientHooks {
         AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
         if (screen == null) {
             closeOverlay();
+            BinderLayout.forget();
             return;
         }
         CACHE.observe(screen.getMenu());
@@ -149,6 +151,24 @@ public final class ClientHooks {
         }
     }
 
+    /** Each time Vault builds the binder screen (opening, resizing), slide it to the corner. */
+    @SubscribeEvent
+    public static void onInit(ScreenEvent.InitScreenEvent.Post event) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null) {
+            BinderLayout.place(screen);
+        }
+    }
+
+    /** Our boxes go in just after Vault's background, under every part of the binder and its tooltips. */
+    @SubscribeEvent
+    public static void onBackground(ScreenEvent.BackgroundDrawnEvent event) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null && overlay == null) {
+            BinderLayout.render(event.getPoseStack(), screen);
+        }
+    }
+
     @SubscribeEvent
     public static void onDrawPre(ScreenEvent.DrawScreenEvent.Pre event) {
         if (overlay != null && binder(event.getScreen()) != null) {
@@ -232,6 +252,9 @@ public final class ClientHooks {
                 closeOverlay();
             }
             event.setCanceled(true);
+        } else if (BinderLayout.over(screen, event.getMouseX(), event.getMouseY())) {
+            // Our boxes: to Vault this is a click outside its window, which would drop a carried card.
+            event.setCanceled(true);
         } else if (event.getButton() == 0 && overButton(screen, event.getMouseX(), event.getMouseY())) {
             OptimizerOverlay.click();
             overlay = new OptimizerOverlay(CACHE);
@@ -253,14 +276,16 @@ public final class ClientHooks {
 
     @SubscribeEvent
     public static void onMouseReleased(ScreenEvent.MouseReleasedEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null && (overlay != null || BinderLayout.over(screen, event.getMouseX(), event.getMouseY()))) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent
     public static void onMouseDrag(ScreenEvent.MouseDragEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null && (overlay != null || BinderLayout.over(screen, event.getMouseX(), event.getMouseY()))) {
             event.setCanceled(true);
         }
     }
