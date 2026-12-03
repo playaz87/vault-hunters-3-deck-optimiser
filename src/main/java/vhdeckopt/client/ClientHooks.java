@@ -12,14 +12,16 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import vhdeckopt.Network;
 import vhdeckopt.vault.VaultAdapter;
 
 /**
  * Hooks the Card Binder screen from outside: draws one extra button on it,
  * outlines required cards and lets Alt+click mark them, and, while the
  * optimizer is open, draws that instead of the binder and swallows input. The
- * binder container itself stays open and untouched. The only thing ever sent
- * to the server is the Apply request, and only when the player confirms it.
+ * binder container itself stays open and untouched. Sent to the server: a
+ * request for the binder's cards when the optimizer opens (if the server has
+ * the mod), and the Apply request, only when the player confirms it.
  */
 public final class ClientHooks {
     private static final int BUTTON_X = 227;
@@ -59,6 +61,36 @@ public final class ClientHooks {
         CACHE.observe(screen.getMenu());
         if (overlay != null) {
             overlay.tick();
+        }
+    }
+
+    static {
+        CACHE.onStale(ClientHooks::requestBinder);
+    }
+
+    /** Whether the server has a copy of the mod that can send the binder's cards. */
+    static boolean serverSendsBinder() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc.getConnection() != null && Network.BINDER.isRemotePresent(mc.getConnection().getConnection());
+    }
+
+    /** Asks the server for every card in the open binder, if it can send them. */
+    static void requestBinder() {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen != null && serverSendsBinder()) {
+            Network.BINDER.sendToServer(new Network.BinderRequest(screen.getMenu().containerId));
+        }
+    }
+
+    /** Called with each part of the binder's cards the server sends. */
+    public static void binderPart(int containerId, int total, List<VaultAdapter.Seen> cards) {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen == null || screen.getMenu().containerId != containerId) {
+            return;
+        }
+        if (CACHE.receive(screen.getMenu(), total, cards) && overlay != null) {
+            // The whole binder is in: read everything again with it.
+            overlay.start(screen.getMenu());
         }
     }
 
@@ -156,6 +188,7 @@ public final class ClientHooks {
             OptimizerOverlay.click();
             overlay = new OptimizerOverlay(CACHE);
             overlay.start(screen.getMenu());
+            requestBinder();
             event.setCanceled(true);
         } else if (event.getButton() == 0 && Screen.hasAltDown()) {
             // Alt+click marks a card as required; the click never reaches the binder.

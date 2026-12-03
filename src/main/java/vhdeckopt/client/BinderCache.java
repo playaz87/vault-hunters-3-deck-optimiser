@@ -11,10 +11,13 @@ import net.minecraft.world.item.ItemStack;
 import vhdeckopt.vault.VaultAdapter;
 
 /**
- * Remembers the cards seen in the open Card Binder. The client is only sent
- * the page on screen, so cards are collected as the player flips pages.
- * Entries are keyed by the binder's storage index. The cache lasts while one
- * binder screen stays open, and resets itself if the storage is seen to change.
+ * Remembers the cards in the open Card Binder, keyed by the binder's storage
+ * index. When the server has the mod, it sends every card at once (see
+ * {@link #receive}) and the cache holds the whole binder. Otherwise the
+ * client is only sent the page on screen, so cards are collected as the
+ * player flips pages. The cache lasts while one binder screen stays open. If
+ * a page is seen to differ from what is remembered, the binder has changed:
+ * the cache resets itself, and asks the server for a fresh copy when it had one.
  */
 final class BinderCache {
     private static final int SLOTS_PER_PAGE = 38;
@@ -27,6 +30,18 @@ final class BinderCache {
     private List<VaultAdapter.Seen> last = List.of();
     private int lastPage = -1;
     private int stableTicks;
+    /** The cache holds every card in the binder, as the server sent it. */
+    private boolean whole;
+    /** Cards arriving from the server, kept apart until the last part arrives. */
+    private final Map<Integer, ItemStack> arriving = new TreeMap<>();
+    private int arrivingTotal = -1;
+    /** Called when the server's copy is found to be out of date. */
+    private Runnable onStale = () -> {
+    };
+
+    void onStale(Runnable action) {
+        this.onStale = action;
+    }
 
     void observe(AbstractContainerMenu current) {
         if (current != this.menu) {
@@ -54,8 +69,13 @@ final class BinderCache {
             // storage slots, and those must not wipe the cards remembered from earlier pages.
             if (known != null && VaultAdapter.isCard(slot.stack()) && !ItemStack.matches(known, slot.stack())) {
                 // The binder's contents moved under us; everything remembered may be stale.
+                boolean hadWhole = this.whole;
                 this.cards.clear();
                 this.pages.clear();
+                this.whole = false;
+                if (hadWhole) {
+                    this.onStale.run();
+                }
                 break;
             }
         }
@@ -79,7 +99,46 @@ final class BinderCache {
         return true;
     }
 
+    /**
+     * Takes part of the server's copy of this binder. The parts arrive in
+     * order; once all total cards are in, they replace everything remembered.
+     * Returns true when that last part arrives.
+     */
+    boolean receive(AbstractContainerMenu current, int total, List<VaultAdapter.Seen> part) {
+        if (current != this.menu) {
+            this.clear();
+            this.menu = current;
+        }
+        if (this.arrivingTotal != total || this.arriving.size() >= total) {
+            // The first part of a new copy.
+            this.arriving.clear();
+            this.arrivingTotal = total;
+        }
+        for (VaultAdapter.Seen card : part) {
+            if (VaultAdapter.isCard(card.stack())) {
+                this.arriving.put(card.index(), card.stack());
+            }
+        }
+        if (this.arriving.size() < total) {
+            return false;
+        }
+        this.cards.clear();
+        this.cards.putAll(this.arriving);
+        this.arriving.clear();
+        this.arrivingTotal = -1;
+        this.whole = true;
+        return true;
+    }
+
+    /** Whether the cache holds every card in the binder, from the server. */
+    boolean whole() {
+        return this.whole;
+    }
+
     void clear() {
+        this.whole = false;
+        this.arriving.clear();
+        this.arrivingTotal = -1;
         this.cards.clear();
         this.pages.clear();
         this.last = List.of();
