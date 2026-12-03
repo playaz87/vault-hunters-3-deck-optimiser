@@ -124,6 +124,14 @@ then offers each one the deck could take as a green trial, such as
 "In binder: Starter Deck + Crimson Core". The trial uses the same rule as the
 anvil: a free socket, or a better version of a core already in the deck.
 
+If the server has the mod, you can also keep your cores in a chest next to the
+binder: any of the 26 blocks touching it, corners and the blocks above and
+below included. When you press **Best**, the server looks through those blocks
+layer by layer from the bottom and stops at the first storage holding a core;
+that storage's cores are tried too, marked "(chest)", and the status line says
+which chest they came from. A double chest counts whole. Only one chest is
+read, so keep all your cores in one place. Nothing is taken out of it.
+
 Colour and efficiency cores change card values, so the trial's scores show
 what the core would really give. Cores with a condition on the layout, such as
 a Bounty core's "at least 12 resource cards", add a **Core Conditions Met**
