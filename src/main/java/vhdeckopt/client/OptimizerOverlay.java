@@ -136,7 +136,7 @@ final class OptimizerOverlay {
         this.rescanIn = -1;
         this.weights = Weights.load(this.configFile);
         String previous = this.choices.isEmpty() ? null : this.choices.get(this.choice).label();
-        this.choices = VaultAdapter.deckChoices(menu, this.mc.player);
+        this.choices = VaultAdapter.deckChoices(menu, this.mc.player, ClientHooks.chestCores(menu));
         this.choice = 0;
         for (int i = 0; i < this.choices.size(); i++) {
             if (this.choices.get(i).label().equals(previous)) {
@@ -527,6 +527,7 @@ final class OptimizerOverlay {
         barX += this.button(pose, barX, BAR_Y, 50, "Rescan", mouseX, mouseY, () -> {
             this.start(this.menu);
             ClientHooks.requestBinder();
+            ClientHooks.requestCores();
         }) + 4;
         if (this.problem != null) {
             String view = this.statsView ? "Weights" : "Deck stats";
@@ -614,7 +615,8 @@ final class OptimizerOverlay {
         String pool = this.problem.totalCards() + " cards known (" + this.problem.kindCount() + " distinct), " + this.cache.size()
             + (this.cache.whole() ? " from the whole binder"
             : ClientHooks.serverSendsBinder() ? " from the binder so far (reading the rest)"
-            : " from binder pages " + this.cache.pagesSeen() + "/" + VaultAdapter.binderPages(this.menu));
+            : " from binder pages " + this.cache.pagesSeen() + "/" + VaultAdapter.binderPages(this.menu))
+            + (ClientHooks.chestCores(this.menu).isEmpty() ? "" : ", cores from " + ClientHooks.chestWhere(this.menu));
         if (this.notice != null) {
             font.draw(pose, font.plainSubstrByWidth(this.notice, Math.max(0, width - barX - 8)), barX, BAR_Y + 3, this.noticeGood ? GREEN : RED);
         } else {

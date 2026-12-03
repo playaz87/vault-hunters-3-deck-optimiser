@@ -8,7 +8,9 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextComponent;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -20,8 +22,9 @@ import vhdeckopt.vault.VaultAdapter;
  * outlines required cards and lets Alt+click mark them, and, while the
  * optimizer is open, draws that instead of the binder and swallows input. The
  * binder container itself stays open and untouched. Sent to the server: a
- * request for the binder's cards when the optimizer opens (if the server has
- * the mod), and the Apply request, only when the player confirms it.
+ * request for the binder's cards and for the cores in the chest beside it
+ * when the optimizer opens (if the server has the mod), and the Apply
+ * request, only when the player confirms it.
  */
 public final class ClientHooks {
     private static final int BUTTON_X = 227;
@@ -79,6 +82,51 @@ public final class ClientHooks {
         AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
         if (screen != null && serverSendsBinder()) {
             Network.BINDER.sendToServer(new Network.BinderRequest(screen.getMenu().containerId));
+        }
+    }
+
+    /** The cores the server found in the first chest beside the open binder, and where; empty when none. */
+    private static List<ItemStack> foundCores = List.of();
+    private static String chestWhere = "";
+    private static int chestFor = -1;
+
+    /** Whether the server has a copy of the mod that can send the cores beside the binder. */
+    static boolean serverSendsCores() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc.getConnection() != null && Network.CORES.isRemotePresent(mc.getConnection().getConnection());
+    }
+
+    /** Asks the server for the cores in the first chest beside the open binder, if it can send them. */
+    static void requestCores() {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen != null && serverSendsCores()) {
+            Network.CORES.sendToServer(new Network.CoresRequest(screen.getMenu().containerId));
+        }
+    }
+
+    /** The cores found beside this open binder (empty if none, or not yet known). */
+    static List<ItemStack> chestCores(AbstractContainerMenu menu) {
+        return menu != null && menu.containerId == chestFor ? foundCores : List.of();
+    }
+
+    /** Where those cores are, in words ("" if none were found). */
+    static String chestWhere(AbstractContainerMenu menu) {
+        return menu != null && menu.containerId == chestFor ? chestWhere : "";
+    }
+
+    /** Called when the server answers a cores request. */
+    public static void chestCores(int containerId, String where, List<ItemStack> cores) {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen == null || screen.getMenu().containerId != containerId) {
+            return;
+        }
+        boolean changed = chestFor != containerId || !where.equals(chestWhere) || cores.size() != foundCores.size();
+        foundCores = List.copyOf(cores);
+        chestWhere = where;
+        chestFor = containerId;
+        if (changed && overlay != null) {
+            // Read everything again, with the core trials these cores make.
+            overlay.start(screen.getMenu());
         }
     }
 
@@ -189,6 +237,7 @@ public final class ClientHooks {
             overlay = new OptimizerOverlay(CACHE);
             overlay.start(screen.getMenu());
             requestBinder();
+            requestCores();
             event.setCanceled(true);
         } else if (event.getButton() == 0 && Screen.hasAltDown()) {
             // Alt+click marks a card as required; the click never reaches the binder.

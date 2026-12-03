@@ -39,6 +39,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.items.CapabilityItemHandler;
+import net.minecraftforge.items.IItemHandler;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -139,6 +144,78 @@ public final class VaultAdapter {
         return out;
     }
 
+    /** The deck cores found in one chest beside the binder, and where that chest is. */
+    public record ChestCores(String where, List<ItemStack> cores) {
+    }
+
+    /**
+     * SERVER SIDE. Looks at the 26 blocks around the open binder (the 3x3x3
+     * cube it sits in the middle of), layer by layer from the bottom, for
+     * storage holding a deck core. Stops at the first such storage and returns
+     * its cores. Null if the binder is no longer open or no storage nearby
+     * holds a core. Read-only: nothing is moved.
+     */
+    public static ChestCores chestCores(ServerPlayer player, int containerId) {
+        if (!(player.containerMenu instanceof CardBinderContainer menu) || menu.containerId != containerId || !menu.stillValid(player)) {
+            return null;
+        }
+        if (!(binderStorage(menu) instanceof BlockEntity binder) || binder.getLevel() == null) {
+            return null;
+        }
+        Level level = binder.getLevel();
+        BlockPos centre = binder.getBlockPos();
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    BlockEntity entity = level.getBlockEntity(centre.offset(dx, dy, dz));
+                    List<ItemStack> cores = entity == null ? List.of() : coresIn(entity);
+                    if (!cores.isEmpty()) {
+                        return new ChestCores(side(dx, dy, dz), cores);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The deck cores in a block's storage, through Forge's item storage (vanilla and most modded storage), else as a plain container. */
+    private static List<ItemStack> coresIn(BlockEntity entity) {
+        List<ItemStack> stacks = new ArrayList<>();
+        IItemHandler handler = entity.getCapability(CapabilityItemHandler.ITEM_HANDLER_CAPABILITY, null).resolve().orElse(null);
+        if (handler != null) {
+            for (int i = 0; i < handler.getSlots(); i++) {
+                stacks.add(handler.getStackInSlot(i));
+            }
+        } else if (entity instanceof Container container) {
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                stacks.add(container.getItem(i));
+            }
+        }
+        List<ItemStack> cores = new ArrayList<>();
+        for (ItemStack stack : stacks) {
+            if (isCore(stack)) {
+                cores.add(stack.copy());
+            }
+        }
+        return cores;
+    }
+
+    /** Where a block sits relative to the binder, in words: "below, to the north", "beside the binder". */
+    private static String side(int dx, int dy, int dz) {
+        List<String> parts = new ArrayList<>();
+        if (dy != 0) {
+            parts.add(dy > 0 ? "above" : "below");
+        }
+        String compass = (dz < 0 ? "north" : dz > 0 ? "south" : "") + (dx < 0 ? (dz != 0 ? "-west" : "west") : dx > 0 ? (dz != 0 ? "-east" : "east") : "");
+        if (!compass.isEmpty()) {
+            parts.add("to the " + compass);
+        }
+        return "the chest " + String.join(", ", parts) + " of the binder";
+    }
+
     /** The binder's card storage (every page, not just the one on screen), or null. */
     private static Container binderStorage(CardBinderContainer menu) {
         for (Slot slot : menu.slots) {
@@ -183,6 +260,14 @@ public final class VaultAdapter {
      * in the pack config.
      */
     public static List<DeckChoice> deckChoices(AbstractContainerMenu menu, Player player) {
+        return deckChoices(menu, player, List.of());
+    }
+
+    /**
+     * As above, also trying these cores (from the chest beside the binder).
+     * A core matching one in the inventory is tried once, as the inventory's.
+     */
+    public static List<DeckChoice> deckChoices(AbstractContainerMenu menu, Player player, List<ItemStack> chestCores) {
         List<DeckChoice> real = new ArrayList<>();
         for (Slot slot : menu.slots) {
             if (slot instanceof CardBinderContainer.CardDeckInputSlot && isDeck(slot.getItem())) {
@@ -202,11 +287,17 @@ public final class VaultAdapter {
             }
             cores = cores(player.getInventory().items);
         }
+        int carried = cores.size();
+        List<ItemStack> all = new ArrayList<>(cores);
+        all.addAll(chestCores);
+        cores = cores(all);
+        Set<ItemStack> fromChest = Collections.newSetFromMap(new IdentityHashMap<>());
+        fromChest.addAll(cores.subList(Math.min(carried, cores.size()), cores.size()));
         List<DeckChoice> choices = new ArrayList<>();
         for (DeckChoice deck : real) {
             choices.add(deck);
             for (ItemStack core : cores) {
-                DeckChoice trial = coreTrial(deck, core);
+                DeckChoice trial = coreTrial(deck, core, fromChest.contains(core));
                 if (trial != null) {
                     choices.add(trial);
                 }
@@ -226,11 +317,16 @@ public final class VaultAdapter {
         return new DeckChoice(where + ": " + stack.getHoverName().getString(), copy, null, inBinder, copy, null, false);
     }
 
+    /** A deck core: a the_vault:deck_socket item holding a modifier. */
+    private static boolean isCore(ItemStack stack) {
+        return !stack.isEmpty() && stack.getItem() instanceof DeckSocketItem && DeckSocketItem.getDeckModifier(stack).isPresent();
+    }
+
     /** The distinct deck cores (the_vault:deck_socket items holding a modifier) among these stacks. */
     private static List<ItemStack> cores(List<ItemStack> stacks) {
         Map<String, ItemStack> distinct = new LinkedHashMap<>();
         for (ItemStack stack : stacks) {
-            if (!stack.isEmpty() && stack.getItem() instanceof DeckSocketItem && DeckSocketItem.getDeckModifier(stack).isPresent()) {
+            if (isCore(stack)) {
                 distinct.putIfAbsent(String.valueOf(stack.getTag()), stack);
             }
         }
@@ -243,7 +339,7 @@ public final class VaultAdapter {
      * the deck must be better than it and replaces it; any other core needs a
      * free socket.
      */
-    private static DeckChoice coreTrial(DeckChoice deck, ItemStack core) {
+    private static DeckChoice coreTrial(DeckChoice deck, ItemStack core, boolean fromChest) {
         try {
             DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
             ItemStack copy = deck.stack().copy();
@@ -260,7 +356,8 @@ public final class VaultAdapter {
             cards.addModifier(modifier, JavaRandom.ofNanoTime());
             CardDeckItem.setCardDeck(copy, cards);
             String name = core.getHoverName().getString();
-            return new DeckChoice(deck.label() + " + " + name, copy, null, false, deck.source(), name, modifier instanceof ISlotModifier);
+            return new DeckChoice(deck.label() + " + " + name + (fromChest ? " (chest)" : ""), copy, null, false, deck.source(), name,
+                modifier instanceof ISlotModifier);
         } catch (RuntimeException e) {
             return null;
         }
