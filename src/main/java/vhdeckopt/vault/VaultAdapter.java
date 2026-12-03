@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -252,9 +253,11 @@ public final class VaultAdapter {
      * @param core   the trial core's name, or null when no core is being tried
      * @param coreRollsSlots true when the core picks its slots at random when
      *               socketed, so the real result can differ from the trial
+     * @param type   the deck type's id in decks.json ("starter", "merchant"), or "" if unknown
+     * @param icon   the deck item to draw for it: the deck itself, or its type's deck for a preview
      */
     public record DeckChoice(String label, ItemStack stack, String[] layout, boolean inBinder,
-                             ItemStack source, String core, boolean coreRollsSlots) {
+                             ItemStack source, String core, boolean coreRollsSlots, String type, ItemStack icon) {
         public boolean isPreview() {
             return this.layout != null;
         }
@@ -314,7 +317,11 @@ public final class VaultAdapter {
                 }
             }
         }
-        choices.addAll(configDecks());
+        Set<String> owned = new HashSet<>();
+        for (DeckChoice deck : real) {
+            owned.add(deck.type());
+        }
+        choices.addAll(configDecks(owned));
         return choices;
     }
 
@@ -325,7 +332,8 @@ public final class VaultAdapter {
 
     private static DeckChoice real(String where, ItemStack stack, boolean inBinder) {
         ItemStack copy = stack.copy();
-        return new DeckChoice(where + ": " + stack.getHoverName().getString(), copy, null, inBinder, copy, null, false);
+        return new DeckChoice(where + ": " + stack.getHoverName().getString(), copy, null, inBinder, copy, null, false,
+            deckType(stack), copy);
     }
 
     /** A deck core: a the_vault:deck_socket item holding a modifier. */
@@ -368,7 +376,7 @@ public final class VaultAdapter {
             CardDeckItem.setCardDeck(copy, cards);
             String name = core.getHoverName().getString();
             return new DeckChoice(deck.label() + " + " + name + (fromChest ? " (chest)" : ""), copy, null, false, deck.source(), name,
-                modifier instanceof ISlotModifier);
+                modifier instanceof ISlotModifier, deck.type(), deck.icon());
         } catch (RuntimeException e) {
             return null;
         }
@@ -377,14 +385,20 @@ public final class VaultAdapter {
     /**
      * Deck shapes from config/the_vault/card/decks.json: rows of characters where
      * 'O' is a slot and 'A' an arcane slot. Types whose layouts all have weight 0
-     * cannot be obtained and are skipped. This is the client's copy of the file.
+     * cannot be obtained and are skipped, and so are types you have not
+     * unlocked (see deckTypes). This is the client's copy of the file.
      */
-    private static List<DeckChoice> configDecks() {
+    private static List<DeckChoice> configDecks(Set<String> owned) {
         List<DeckChoice> out = new ArrayList<>();
+        Map<String, DeckType> types = deckTypes(owned);
         Path file = FMLPaths.CONFIGDIR.get().resolve("the_vault").resolve("card").resolve("decks.json");
         try (Reader reader = Files.newBufferedReader(file)) {
             JsonObject values = JsonParser.parseReader(reader).getAsJsonObject().getAsJsonObject("values");
             for (Map.Entry<String, JsonElement> type : values.entrySet()) {
+                DeckType deckType = types.get(type.getKey());
+                if (deckType == null || deckType.locked()) {
+                    continue;
+                }
                 JsonObject entry = type.getValue().getAsJsonObject();
                 String name = entry.has("name") ? entry.get("name").getAsString() : type.getKey();
                 JsonArray layouts = entry.getAsJsonArray("layout");
@@ -407,7 +421,7 @@ public final class VaultAdapter {
                     if (slots > 0) {
                         String variant = layouts.size() > 1 ? " #" + number : "";
                         out.add(new DeckChoice("Preview: " + name + variant + " (" + slots + " slots, empty)", ItemStack.EMPTY, lines, false,
-                            ItemStack.EMPTY, null, false));
+                            ItemStack.EMPTY, null, false, type.getKey(), deckType.icon()));
                     }
                 }
             }
@@ -415,6 +429,115 @@ public final class VaultAdapter {
             // No readable deck config: only real decks are offered.
         }
         return out;
+    }
+
+    /**
+     * A deck type from decks.json: its id, name, an icon (a deck of that type),
+     * whether you have unlocked it, and what unlocks it.
+     *
+     * @param unlock    the recipe's discovery task, as the game names it ("Gold spent in Vendoors"), or null
+     * @param craftable false for a type with no recipe (a drop or reward, like Cactus)
+     */
+    public record DeckType(String id, String name, ItemStack icon, boolean locked, String unlock, boolean craftable) {
+    }
+
+    /**
+     * Every deck type in decks.json that has a layout you can get, in the
+     * file's order. A craftable type is locked while its recipe's discovery
+     * task is not done (read from the game's own client data). A type with no
+     * recipe is locked until you own a deck of it (owned: the types of your
+     * decks in the binder, equipped or in your inventory). Client side.
+     */
+    public static Map<String, DeckType> deckTypes(Set<String> owned) {
+        Map<String, DeckType> out = new LinkedHashMap<>();
+        Map<String, iskallia.vault.config.entry.recipe.ConfigDeckRecipe> recipes = new HashMap<>();
+        Map<String, ItemStack> icons = new HashMap<>();
+        try {
+            for (iskallia.vault.config.entry.recipe.ConfigDeckRecipe recipe : iskallia.vault.init.ModConfigs.DECK_CRAFTING_RECIPES.getConfigRecipes()) {
+                ItemStack output = recipe.makeRecipe().getOutput();
+                String id = deckType(output);
+                if (!id.isEmpty()) {
+                    recipes.put(id, recipe);
+                    icons.put(id, output.copy());
+                }
+            }
+        } catch (Throwable t) {
+            // No recipe config here: every type counts as a reward deck.
+        }
+        Path file = FMLPaths.CONFIGDIR.get().resolve("the_vault").resolve("card").resolve("decks.json");
+        try (Reader reader = Files.newBufferedReader(file)) {
+            JsonObject values = JsonParser.parseReader(reader).getAsJsonObject().getAsJsonObject("values");
+            for (Map.Entry<String, JsonElement> type : values.entrySet()) {
+                JsonObject entry = type.getValue().getAsJsonObject();
+                boolean obtainable = false;
+                for (JsonElement layout : entry.getAsJsonArray("layout")) {
+                    JsonObject object = layout.getAsJsonObject();
+                    obtainable |= !object.has("weight") || object.get("weight").getAsDouble() > 0.0;
+                }
+                if (!obtainable) {
+                    continue;
+                }
+                String id = type.getKey();
+                String name = entry.has("name") ? entry.get("name").getAsString() : id;
+                boolean locked;
+                String unlock = null;
+                iskallia.vault.config.entry.recipe.ConfigDeckRecipe recipe = recipes.get(id);
+                if (recipe == null) {
+                    locked = !owned.contains(id);
+                } else {
+                    try {
+                        locked = recipe.getDiscoveryTask() != null
+                            && !iskallia.vault.client.data.ClientDiscoveredEntriesData.DeckRecipes.hasDiscovered(recipe.getId());
+                        unlock = recipe.getDiscoveryTask() == null ? null : taskTitle(recipe);
+                    } catch (Throwable t) {
+                        locked = false;
+                    }
+                }
+                ItemStack icon = icons.get(id);
+                if (icon == null) {
+                    // A deck item with its type set draws that type's model; with none it cycles through them all.
+                    try {
+                        icon = new ItemStack(iskallia.vault.init.ModItems.CARD_DECK);
+                        CardDeckItem.setId(icon, id);
+                    } catch (Throwable t) {
+                        icon = ItemStack.EMPTY;
+                    }
+                }
+                out.put(id, new DeckType(id, name, icon, locked, unlock, recipe != null));
+            }
+        } catch (Exception e) {
+            // No readable deck config: no deck types.
+        }
+        return out;
+    }
+
+    /** The discovery task's title from the pack's recipes/deck_recipes.json ("Gold spent in Vendoors"), or null. */
+    private static String taskTitle(iskallia.vault.config.entry.recipe.ConfigDeckRecipe recipe) {
+        Path file = FMLPaths.CONFIGDIR.get().resolve("the_vault").resolve("recipes").resolve("deck_recipes.json");
+        if (!Files.exists(file)) {
+            return null;
+        }
+        try (Reader reader = Files.newBufferedReader(file)) {
+            for (JsonElement element : JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("deckRecipes")) {
+                JsonObject entry = element.getAsJsonObject();
+                if (recipe.getId().toString().equals(entry.get("id").getAsString()) && entry.has("discoveryTask")) {
+                    return entry.getAsJsonObject("discoveryTask").getAsJsonObject("renderer").getAsJsonObject("title").get("text").getAsString();
+                }
+            }
+        } catch (Exception e) {
+            // No title to show.
+        }
+        return null;
+    }
+
+    /** A deck item's type id ("starter"), or "" if it has none. */
+    private static String deckType(ItemStack stack) {
+        try {
+            String id = CardDeckItem.getId(stack);
+            return id == null ? "" : id;
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     private static CardDeck buildDeck(DeckChoice choice) {
