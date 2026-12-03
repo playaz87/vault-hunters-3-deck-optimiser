@@ -85,19 +85,23 @@ Above the binder, about your deck (marked in blue):
 - **Stats**: the weights and caps every search uses, saved for both panels.
   `-` / `+` change a weight (Shift for steps of 1); click a weight or cap to
   type it (Enter saves, Esc cancels, an empty cap removes it). Automatic caps
-  show grey. **All** lists every stat a card can give; **Active** only the
-  weighted ones your deck or the selected layout has (the default once you
-  have set a weight). Stats that are not numbers, like an ability's level,
-  are left out, here and in scoring. The last column shows your deck now and
-  the selected layout. Changing a weight or cap lights **Re-run**: nothing
+  show grey. A scroll bar shows when the list is longer than the strip.
+  **All** lists every stat a card can give; **Active** only the weighted ones
+  your deck or the selected layout has (the default once you have set a
+  weight). Stats that are not numbers, like an ability's level, are left out,
+  here and in scoring. The last column shows your deck now and the layout
+  Apply would use. Changing a weight or cap lights **Re-run**: nothing
   searches again until you press it.
 - **Best layouts**: your deck as it is, then up to three better layouts with
-  their gain and how many slots change. Click one to mark its moves on the
-  binder's own deck area: a blue outline on each slot that changes, with the
-  card going in shown small in its corner. **Apply** moves the cards for the
-  selected layout, after a second click to confirm. It only works for the
-  deck in the binder's slot, once its full search is done, with the mod on
-  the server; hover it to see why when it is greyed out.
+  their gain and how many slots change. Click one to see it in the preview,
+  in blue: its cards beside the binder's deck area, every slot that changes
+  outlined, its text level with the binder's, and its gain and moves below.
+  Click it again to hide it. The binder's own deck area is never drawn on: it
+  always shows the deck as it is. **Apply** moves the cards for the layout
+  you picked (#1 if none), after a second click to confirm. It only works
+  for the deck in the binder's slot, once its full search is done, with the
+  mod on the server, and not while a deck type is in the preview; hover it
+  to see why when it is greyed out.
 - **Status**: how much of the binder has been read, where cores came from,
   how far the search has got, and what Apply did.
 

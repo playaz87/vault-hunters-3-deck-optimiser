@@ -263,6 +263,7 @@ final class BestPanel {
             return;
         }
         this.selectedType = type;
+        this.strip.clearPreview();
         // Its full search jumps the queue.
         this.queue.focus(index, this.weights);
     }
@@ -439,17 +440,24 @@ final class BestPanel {
         y += 16;
         font.draw(pose, font.plainSubstrByWidth("Cores and the rest of Best: coming next.", columnW - 12), x, y, DIM);
 
-        if (selected >= 0) {
-            this.drawPreview(pose, font, screen, queue, queue.deck(selected), activeScore, mouseX, mouseY);
-        }
+        // The strip first: it picks up the Active deck's layouts the preview may show.
         this.strip.render(pose, screen, mouseX, mouseY);
+        ActiveStrip.LayoutPreview layoutPreview = this.strip.preview();
+        if (selected >= 0) {
+            this.drawTypePreview(pose, font, screen, queue, queue.deck(selected), activeScore, mouseX, mouseY);
+        } else if (layoutPreview != null) {
+            this.drawLayoutPreview(pose, font, screen, layoutPreview, mouseX, mouseY);
+        }
     }
 
-    /** Drawn after Vault, above its cards: the selected layout's moves on Vault's deck area. */
-    void renderOver(PoseStack pose, AbstractContainerScreen<?> screen) {
-        if (BinderLayout.isPlaced(screen)) {
-            this.strip.renderMoves(pose, screen);
-        }
+    /** Whether a deck type is previewed (gold). */
+    boolean typePreviewed() {
+        return this.selectedIndex() >= 0;
+    }
+
+    /** Hides a type preview: a layout of your deck is being previewed instead. */
+    void clearTypePreview() {
+        this.selectedType = "";
     }
 
     /** Draws the tooltip for whatever of ours the mouse is over, above everything. */
@@ -516,19 +524,12 @@ final class BestPanel {
     }
 
     /**
-     * The previewed type's best layout, right-aligned beside Vault's deck area
-     * and bottom-aligned with it, at the same 18 per card; its own text in a
-     * box level with Vault's stats box; and its name and gain below that. All
-     * placed from the binder's corner point, so an empty slot moves nothing.
+     * The previewed type: a gold marker beside the binder's deck slot, its name
+     * and gain on the line under our stats box, and its best layout (see
+     * drawMirror), all in gold.
      */
-    private void drawPreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, SearchQueue queue, SearchQueue.Deck deck,
-                             Double activeScore, int mouseX, int mouseY) {
-        int left = BinderLayout.previewLeft(screen);
-        int right = BinderLayout.previewRight(screen);
-        int statsTop = BinderLayout.statsTop(screen);
-        int statsBottom = BinderLayout.vaultBottom(screen);
-        int nameTop = BinderLayout.nameTop(screen);
-
+    private void drawTypePreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, SearchQueue queue, SearchQueue.Deck deck,
+                                 Double activeScore, int mouseX, int mouseY) {
         // The marker beside the binder's deck slot: which type is previewed; click to hide it.
         int mx = screen.getGuiLeft() + BinderLayout.MARKER_X;
         int my = screen.getGuiTop() + BinderLayout.MARKER_Y;
@@ -544,25 +545,65 @@ final class BestPanel {
             this.tooltip = List.of(new TextComponent("Previewing " + typeName(deck.choice)), new TextComponent("§7Click to hide the preview."));
         }
 
-        // The name line, under our stats box.
-        GuiComponent.fill(pose, left, nameTop, right, nameTop + BinderLayout.NAME_H, BinderLayout.GOLD);
-        GuiComponent.fill(pose, left + 1, nameTop + 1, right - 1, nameTop + BinderLayout.NAME_H - 1, 0xFF2E2B24);
-        this.renderItem(deck.choice.icon(), left + 3, nameTop + 2, 0.625F);
         Gain gain = gain(deck, activeScore);
-        int nx = left + 16;
-        String name = font.plainSubstrByWidth(typeName(deck.choice), right - nx - font.width(gain.text()) - 10);
-        nx = font.draw(pose, name, nx, nameTop + 3, GOLD) + 4;
-        font.draw(pose, gain.text(), nx, nameTop + 3, gain.colour());
-
+        this.drawNameLine(pose, font, screen, deck.choice.icon(), typeName(deck.choice), GOLD, gain.text(), gain.colour(), BinderLayout.GOLD);
         if (!deck.captured()) {
-            font.draw(pose, deck.captureError != null ? deck.captureError : "Reading the deck...", left + 4, statsTop + 4, GREY);
+            font.draw(pose, deck.captureError != null ? deck.captureError : "Reading the deck...",
+                BinderLayout.previewLeft(screen) + 4, BinderLayout.statsTop(screen) + 4, GREY);
             return;
         }
-        VaultAdapter.DeckProblem problem = deck.problem;
         this.refreshShown(queue, deck);
-        int[] layout = this.shownLayout;
+        this.drawMirror(pose, font, screen, deck.problem, this.shownLayout, null, BinderLayout.GOLD, this.shownText, mouseX, mouseY);
+    }
 
-        // The deck: hugging its cards like Vault's, right- and bottom-aligned.
+    /**
+     * A layout of your own deck, picked in the Best layouts list: drawn like a
+     * type preview but in blue, with every slot that changes outlined, and its
+     * name, gain and moves on the line below. Vault's own deck area beside it
+     * still shows the deck as it is.
+     */
+    private void drawLayoutPreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, ActiveStrip.LayoutPreview preview,
+                                   int mouseX, int mouseY) {
+        String gainText = (preview.gain() >= 0 ? "+" : "") + OptimizerOverlay.number(preview.gain())
+            + " (" + preview.moves() + (preview.moves() == 1 ? " move)" : " moves)");
+        this.drawNameLine(pose, font, screen, preview.icon(), "Layout #" + preview.number(), CYAN, gainText,
+            preview.gain() > Shortlist.EPSILON ? GREEN : GREY, BinderLayout.CYAN);
+        boolean[] changed = new boolean[preview.layout().length];
+        for (int slot = 0; slot < changed.length; slot++) {
+            changed[slot] = preview.layout()[slot] != preview.current()[slot];
+        }
+        this.drawMirror(pose, font, screen, preview.problem(), preview.layout(), changed, BinderLayout.CYAN, preview.text(), mouseX, mouseY);
+    }
+
+    /** The line under our stats box: an icon, a name, and a number after it. */
+    private void drawNameLine(PoseStack pose, Font font, AbstractContainerScreen<?> screen, ItemStack icon, String name, int nameColour,
+                              String after, int afterColour, int edge) {
+        int left = BinderLayout.previewLeft(screen);
+        int right = BinderLayout.previewRight(screen);
+        int nameTop = BinderLayout.nameTop(screen);
+        GuiComponent.fill(pose, left, nameTop, right, nameTop + BinderLayout.NAME_H, edge);
+        GuiComponent.fill(pose, left + 1, nameTop + 1, right - 1, nameTop + BinderLayout.NAME_H - 1, 0xFF24252E);
+        this.renderItem(icon, left + 3, nameTop + 2, 0.625F);
+        int nx = left + 16;
+        String fitted = font.plainSubstrByWidth(name, right - nx - font.width(after) - 10);
+        nx = font.draw(pose, fitted, nx, nameTop + 3, nameColour) + 4;
+        font.draw(pose, after, nx, nameTop + 3, afterColour);
+    }
+
+    /**
+     * A deck drawn beside Vault's deck area, right- and bottom-aligned with it
+     * and hugging its cards at the same 18 per card, edged in the given colour;
+     * slots marked in changed get an outline of that colour too. Under it, the
+     * deck's own text in a box level with Vault's stats box. All placed from
+     * the binder's corner point, so an empty slot moves nothing.
+     */
+    private void drawMirror(PoseStack pose, Font font, AbstractContainerScreen<?> screen, VaultAdapter.DeckProblem problem, int[] layout,
+                            boolean[] changed, int edge, List<Component> text, int mouseX, int mouseY) {
+        int left = BinderLayout.previewLeft(screen);
+        int right = BinderLayout.previewRight(screen);
+        int statsTop = BinderLayout.statsTop(screen);
+        int statsBottom = BinderLayout.vaultBottom(screen);
+
         int minX = Integer.MAX_VALUE;
         int minY = Integer.MAX_VALUE;
         int maxX = Integer.MIN_VALUE;
@@ -577,11 +618,15 @@ final class BestPanel {
         int frameH = (maxY - minY + 1) * CELL + 14;
         int fx = right - frameW;
         int fy = statsTop - 1 - frameH;
-        GuiComponent.fill(pose, fx, fy, fx + frameW, fy + frameH, BinderLayout.GOLD);
+        GuiComponent.fill(pose, fx, fy, fx + frameW, fy + frameH, edge);
         GuiComponent.fill(pose, fx + 1, fy + 1, fx + frameW - 1, fy + frameH - 1, 0xFFD9BE93);
         for (int slot = 0; slot < problem.slotCount(); slot++) {
             int cx = fx + 7 + (problem.slotX(slot) - minX) * CELL;
             int cy = fy + 7 + (problem.slotY(slot) - minY) * CELL;
+            boolean moved = changed != null && slot < changed.length && changed[slot];
+            if (moved) {
+                GuiComponent.fill(pose, cx - 1, cy - 1, cx + CELL, cy + CELL, edge);
+            }
             GuiComponent.fill(pose, cx, cy, cx + CELL - 1, cy + CELL - 1, problem.slotArcane(slot) ? 0xFF6A4C8A : 0xFF8B6B43);
             int kind = layout == null ? -1 : layout[slot];
             if (kind >= 0) {
@@ -595,6 +640,9 @@ final class BestPanel {
                 } else {
                     lines.add(new TextComponent(problem.slotArcane(slot) ? "Empty arcane slot" : "Empty slot"));
                 }
+                if (moved) {
+                    lines.add(new TextComponent("§bThis slot changes."));
+                }
                 this.tooltip = lines;
             }
         }
@@ -602,13 +650,12 @@ final class BestPanel {
             font.draw(pose, "Searching...", fx + 7, fy - 10, GREY);
         }
 
-        // Its own text, level with Vault's stats box.
-        GuiComponent.fill(pose, left, statsTop, right, statsBottom, BinderLayout.GOLD);
+        GuiComponent.fill(pose, left, statsTop, right, statsBottom, edge);
         GuiComponent.fill(pose, left + 1, statsTop + 1, right - 1, statsBottom - 1, 0xFFC6C6C6);
         GuiComponent.fill(pose, left + 6, statsTop + 6, right - 6, statsBottom - 6, 0xFF8B8B8B);
         int textW = right - left - 16;
         List<FormattedCharSequence> lines = new ArrayList<>();
-        for (Component line : this.shownText) {
+        for (Component line : text) {
             lines.addAll(font.split(line, textW));
         }
         int rows = Math.max(1, (statsBottom - 6 - (statsTop + 9)) / 10);
@@ -622,7 +669,7 @@ final class BestPanel {
             }
         }
         if (cut && inside(mouseX, mouseY, left, statsTop, right - left, statsBottom - statsTop)) {
-            this.tooltip = new ArrayList<>(this.shownText);
+            this.tooltip = new ArrayList<>(text);
         }
     }
 
