@@ -1,0 +1,207 @@
+package vhdeckopt.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiComponent;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
+
+/**
+ * Where everything goes on the Card Binder screen: Vault's binder is slid to
+ * the bottom-right corner, above the row JEI keeps its two buttons in, which
+ * leaves a column on the left (Best, later Betterer), a strip above the
+ * binder (stats, layouts, status) and room to the left of Vault's deck area
+ * for our preview of a deck.
+ *
+ * Every position here is measured from the binder's corner point (its
+ * leftPos and topPos), never from Vault's deck area, which changes size with
+ * the deck in the slot and is gone when the slot is empty. Vault lays out
+ * every part of its screen from that corner point too (CardBinderScreen's
+ * own numbers, relative to it):
+ *
+ * - page tabs: 18 above it
+ * - binder storage: 50 to 226 across, 0 to 114 down
+ * - player inventory: 50 to 226 across, 115 to 205 down
+ * - deck stats box (shown with a deck in the slot): -127 to 49 across, 115 to 205 down
+ * - deck area: up to 176 wide, ending at 49 across and 114 down, growing up and left
+ * - the binder's deck slot: 221 to 251 across
+ *
+ * Our own Best button sits at 227 to 255 across, so the group ends there.
+ */
+final class BinderLayout {
+    /** Vault's extent, from the corner point. */
+    static final int VAULT_TOP = -18;
+    static final int VAULT_BOTTOM = 205;
+    static final int VAULT_RIGHT = 255;
+    static final int STATS_LEFT = -127;
+    static final int STATS_RIGHT = 49;
+    static final int STATS_TOP = 115;
+
+    /** Our preview: a copy of Vault's deck area and stats box, to their left. */
+    static final int GAP = 4;
+    static final int PREVIEW_W = STATS_RIGHT - STATS_LEFT;
+    static final int PREVIEW_LEFT = STATS_LEFT - GAP - PREVIEW_W;
+    static final int PREVIEW_RIGHT = STATS_LEFT - GAP;
+    /** The name line under both stats boxes. */
+    static final int NAME_TOP = VAULT_BOTTOM + 2;
+    static final int NAME_H = 14;
+    static final int GROUP_BOTTOM = NAME_TOP + NAME_H;
+
+    /** The bottom row, kept clear: JEI's buttons sit in its corners. */
+    static final int JEI_ROW = 28;
+    static final int MARGIN = 4;
+
+    static final int GOLD = 0xFFF5C23C;
+    static final int CYAN = 0xFF5BC8E8;
+    private static final int PANEL = 0xE0101018;
+    private static final int EDGE = 0xFF3A3B46;
+    private static final int GREY = 0xFF9A9AA2;
+
+    /** The binder screen we slid, if it is still open. */
+    private static AbstractContainerScreen<?> placed;
+
+    private BinderLayout() {
+    }
+
+    /** A box of ours on the screen, in screen coordinates. */
+    record Box(int x, int y, int w, int h, String title, String note, int colour) {
+        boolean contains(double mouseX, double mouseY) {
+            return mouseX >= this.x && mouseX < this.x + this.w && mouseY >= this.y && mouseY < this.y + this.h;
+        }
+    }
+
+    /**
+     * Slides the binder screen to the bottom-right corner. Called each time
+     * Vault builds the screen (opening it, resizing the window), since that
+     * puts the binder back in the middle. On a screen too small for our
+     * layout the binder stays where Vault puts it.
+     */
+    static void place(AbstractContainerScreen<?> screen) {
+        int left = screen.width - MARGIN - VAULT_RIGHT;
+        int top = screen.height - JEI_ROW - GROUP_BOTTOM;
+        if (left + PREVIEW_LEFT < 120 || top + VAULT_TOP < 60) {
+            placed = null;
+            return;
+        }
+        if (!moveTo(screen, left, top)) {
+            placed = null;
+            return;
+        }
+        if (screen instanceof iskallia.vault.client.gui.framework.screen.AbstractElementContainerScreen<?> elements) {
+            elements.requestLayout();
+        }
+        placed = screen;
+    }
+
+    /**
+     * Sets the screen's corner point (vanilla's leftPos and topPos, which have
+     * no setter). By their names first; if that fails, by finding the two int
+     * fields that hold the current corner point. True when the screen reports
+     * the new corner afterwards.
+     */
+    private static boolean moveTo(AbstractContainerScreen<?> screen, int left, int top) {
+        try {
+            ObfuscationReflectionHelper.setPrivateValue(AbstractContainerScreen.class, screen, left, "f_97735_");
+            ObfuscationReflectionHelper.setPrivateValue(AbstractContainerScreen.class, screen, top, "f_97736_");
+        } catch (RuntimeException e) {
+            // Not under those names: look for them by value below.
+        }
+        if (screen.getGuiLeft() == left && screen.getGuiTop() == top) {
+            return true;
+        }
+        try {
+            java.lang.reflect.Field leftField = null;
+            java.lang.reflect.Field topField = null;
+            for (java.lang.reflect.Field field : AbstractContainerScreen.class.getDeclaredFields()) {
+                if (field.getType() != int.class || java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
+                field.setAccessible(true);
+                int value = field.getInt(screen);
+                if (value == screen.getGuiLeft() && leftField == null) {
+                    leftField = field;
+                } else if (value == screen.getGuiTop() && topField == null) {
+                    topField = field;
+                }
+            }
+            if (leftField == null || topField == null) {
+                return false;
+            }
+            leftField.setInt(screen, left);
+            topField.setInt(screen, top);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+        return screen.getGuiLeft() == left && screen.getGuiTop() == top;
+    }
+
+    /** The binder screen has closed. */
+    static void forget() {
+        placed = null;
+    }
+
+    /** Whether this screen is the binder we slid into the corner. */
+    static boolean isPlaced(AbstractContainerScreen<?> screen) {
+        return screen != null && screen == placed;
+    }
+
+    /** Our boxes on this screen; none unless the binder was slid. */
+    static List<Box> boxes(AbstractContainerScreen<?> screen) {
+        List<Box> out = new ArrayList<>();
+        if (!isPlaced(screen)) {
+            return out;
+        }
+        int left = screen.getGuiLeft();
+        int top = screen.getGuiTop();
+        int previewX = left + PREVIEW_LEFT;
+        int bottom = screen.height - JEI_ROW;
+        out.add(new Box(0, 0, previewX - GAP, bottom, "Best", "Deck squares: next patch (4b)", GOLD));
+        out.add(new Box(previewX, 0, screen.width - previewX, top + VAULT_TOP - GAP,
+            "Stats  ·  Best layouts  ·  Status", "Coming in 4c", 0xFFFFFFFF));
+        out.add(new Box(previewX, top + VAULT_TOP, PREVIEW_W, VAULT_BOTTOM - VAULT_TOP,
+            "Preview", "The deck type you click, beside yours (4b)", GOLD));
+        out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, "Preview's name", null, GOLD));
+        out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, "Active deck's label: to come", null, CYAN));
+        return out;
+    }
+
+    /** Whether the mouse is over one of our boxes (Vault must not get that click). */
+    static boolean over(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
+        for (Box box : boxes(screen)) {
+            if (box.contains(mouseX, mouseY)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Our boxes, empty for now, each with its title. Drawn just after Vault's
+     * background, before any part of the binder, so Vault's tooltips are drawn
+     * over them and never cut off.
+     */
+    static void render(PoseStack pose, AbstractContainerScreen<?> screen) {
+        Font font = Minecraft.getInstance().font;
+        for (Box box : boxes(screen)) {
+            int x1 = box.x() + box.w();
+            int y1 = box.y() + box.h();
+            GuiComponent.fill(pose, box.x(), box.y(), x1, y1, PANEL);
+            int edge = box.colour() == 0xFFFFFFFF ? EDGE : box.colour();
+            GuiComponent.fill(pose, box.x(), box.y(), x1, box.y() + 1, edge);
+            GuiComponent.fill(pose, box.x(), y1 - 1, x1, y1, edge);
+            GuiComponent.fill(pose, box.x(), box.y(), box.x() + 1, y1, edge);
+            GuiComponent.fill(pose, x1 - 1, box.y(), x1, y1, edge);
+            if (box.h() < 20) {
+                font.draw(pose, font.plainSubstrByWidth(box.title(), box.w() - 8), box.x() + 4, box.y() + 3, box.colour() & 0xFFFFFF);
+            } else {
+                font.draw(pose, font.plainSubstrByWidth(box.title(), box.w() - 10), box.x() + 5, box.y() + 5, box.colour() & 0xFFFFFF);
+                if (box.note() != null) {
+                    font.draw(pose, font.plainSubstrByWidth(box.note(), box.w() - 10), box.x() + 5, box.y() + 17, GREY & 0xFFFFFF);
+                }
+            }
+        }
+    }
+}
