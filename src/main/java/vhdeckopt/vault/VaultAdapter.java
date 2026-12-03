@@ -268,6 +268,16 @@ public final class VaultAdapter {
         }
     }
 
+    /** The deck in the binder's deck slot, or ItemStack.EMPTY. */
+    public static ItemStack binderDeck(AbstractContainerMenu menu) {
+        for (Slot slot : menu.slots) {
+            if (slot instanceof CardBinderContainer.CardDeckInputSlot && isDeck(slot.getItem())) {
+                return slot.getItem();
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
     /**
      * Real decks first (binder slot, equipped, inventory), each followed by a
      * trial of every core in the inventory it could take, then every deck type

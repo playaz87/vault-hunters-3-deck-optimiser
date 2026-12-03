@@ -50,6 +50,11 @@ final class BinderLayout {
     static final int NAME_H = 14;
     static final int GROUP_BOTTOM = NAME_TOP + NAME_H;
 
+    /** The preview marker, under our Best button beside the binder's deck slot. */
+    static final int MARKER_X = 228;
+    static final int MARKER_Y = 58;
+    static final int MARKER_SIZE = 22;
+
     /** The bottom row, kept clear: JEI's buttons sit in its corners. */
     static final int JEI_ROW = 28;
     static final int MARGIN = 4;
@@ -66,8 +71,8 @@ final class BinderLayout {
     private BinderLayout() {
     }
 
-    /** A box of ours on the screen, in screen coordinates. */
-    record Box(int x, int y, int w, int h, String title, String note, int colour) {
+    /** A box of ours on the screen, in screen coordinates; drawn ones get a panel, the rest are only kept clear of clicks. */
+    record Box(int x, int y, int w, int h, String title, String note, int colour, boolean drawn) {
         boolean contains(double mouseX, double mouseY) {
             return mouseX >= this.x && mouseX < this.x + this.w && mouseY >= this.y && mouseY < this.y + this.h;
         }
@@ -158,14 +163,42 @@ final class BinderLayout {
         int top = screen.getGuiTop();
         int previewX = left + PREVIEW_LEFT;
         int bottom = screen.height - JEI_ROW;
-        out.add(new Box(0, 0, previewX - GAP, bottom, "Best", "Deck squares: next patch (4b)", GOLD));
+        // The Best column: its content is drawn by BestPanel.
+        out.add(new Box(0, 0, previewX - GAP, bottom, null, null, 0xFFFFFFFF, true));
         out.add(new Box(previewX, 0, screen.width - previewX, top + VAULT_TOP - GAP,
-            "Stats  ·  Best layouts  ·  Status", "Coming in 4c", 0xFFFFFFFF));
-        out.add(new Box(previewX, top + VAULT_TOP, PREVIEW_W, VAULT_BOTTOM - VAULT_TOP,
-            "Preview", "The deck type you click, beside yours (4b)", GOLD));
-        out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, "Preview's name", null, GOLD));
-        out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, "Active deck's label: to come", null, CYAN));
+            "Stats  ·  Best layouts  ·  Status", "Coming in 4c", 0xFFFFFFFF, true));
+        // The preview and its name line: drawn by BestPanel when a type is previewed, blank otherwise.
+        out.add(new Box(previewX, top + VAULT_TOP, PREVIEW_W, VAULT_BOTTOM - VAULT_TOP, null, null, GOLD, false));
+        out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, GOLD, false));
+        out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, "Active deck's label: to come", null, CYAN, true));
         return out;
+    }
+
+    /** The right edge of the Best column. */
+    static int columnRight(AbstractContainerScreen<?> screen) {
+        return screen.getGuiLeft() + PREVIEW_LEFT - GAP;
+    }
+
+    static int previewLeft(AbstractContainerScreen<?> screen) {
+        return screen.getGuiLeft() + PREVIEW_LEFT;
+    }
+
+    static int previewRight(AbstractContainerScreen<?> screen) {
+        return screen.getGuiLeft() + PREVIEW_RIGHT;
+    }
+
+    /** The top of both stats boxes (Vault's deck area ends just above it). */
+    static int statsTop(AbstractContainerScreen<?> screen) {
+        return screen.getGuiTop() + STATS_TOP;
+    }
+
+    /** The bottom of both stats boxes and of the inventory. */
+    static int vaultBottom(AbstractContainerScreen<?> screen) {
+        return screen.getGuiTop() + VAULT_BOTTOM;
+    }
+
+    static int nameTop(AbstractContainerScreen<?> screen) {
+        return screen.getGuiTop() + NAME_TOP;
     }
 
     /** Whether the mouse is over one of our boxes (Vault must not get that click). */
@@ -186,6 +219,9 @@ final class BinderLayout {
     static void render(PoseStack pose, AbstractContainerScreen<?> screen) {
         Font font = Minecraft.getInstance().font;
         for (Box box : boxes(screen)) {
+            if (!box.drawn()) {
+                continue;
+            }
             int x1 = box.x() + box.w();
             int y1 = box.y() + box.h();
             GuiComponent.fill(pose, box.x(), box.y(), x1, y1, PANEL);
@@ -194,6 +230,9 @@ final class BinderLayout {
             GuiComponent.fill(pose, box.x(), y1 - 1, x1, y1, edge);
             GuiComponent.fill(pose, box.x(), box.y(), box.x() + 1, y1, edge);
             GuiComponent.fill(pose, x1 - 1, box.y(), x1, y1, edge);
+            if (box.title() == null) {
+                continue;
+            }
             if (box.h() < 20) {
                 font.draw(pose, font.plainSubstrByWidth(box.title(), box.w() - 8), box.x() + 4, box.y() + 3, box.colour() & 0xFFFFFF);
             } else {

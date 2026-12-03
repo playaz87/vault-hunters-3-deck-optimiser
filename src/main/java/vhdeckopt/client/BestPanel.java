@@ -1,0 +1,593 @@
+package vhdeckopt.client;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiComponent;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.TextComponent;
+import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.fml.loading.FMLPaths;
+import vhdeckopt.Weights;
+import vhdeckopt.search.Annealer;
+import vhdeckopt.search.AutoCap;
+import vhdeckopt.search.Shortlist;
+import vhdeckopt.vault.VaultAdapter;
+
+/**
+ * The Best column and the preview, always shown while the binder is open
+ * (see BinderLayout for where things go).
+ *
+ * Best searches your Active deck (the one in the binder's deck slot, else the
+ * one you have equipped) and a fresh deck of every type you have unlocked, in
+ * the background, and shows one square per type with the gain of its best
+ * layout over your Active deck as it is now. A "~" number is rough, from the
+ * quick pass; it turns green or red once that type's full search is done.
+ * Your Active deck is searched first, then a quick pass of every type, then a
+ * full search of each; a square you click jumps the queue.
+ *
+ * Clicking a square previews that type: its best layout, drawn to the left of
+ * Vault's deck area at the same size, with the deck's own text underneath
+ * level with Vault's, and its name and gain below that. Nothing previewed when
+ * the binder opens. A preview is only a look: nothing here moves cards.
+ *
+ * The search starts once the server has sent the whole binder (or straight
+ * away if it cannot), and again when a different deck goes into the slot or
+ * the binder's cards change. Weights and caps are the ones saved by the
+ * panel Best opens.
+ */
+final class BestPanel {
+    private static final int WHITE = 0xFFFFFF;
+    private static final int GREY = 0x9A9AA2;
+    private static final int DIM = 0x6A6C74;
+    private static final int GREEN = 0x60E060;
+    private static final int RED = 0xFF6060;
+    private static final int ROUGH_GREEN = 0x5E8F5E;
+    private static final int ROUGH_RED = 0x9F6060;
+    private static final int GOLD = BinderLayout.GOLD & 0xFFFFFF;
+    private static final int CYAN = BinderLayout.CYAN & 0xFFFFFF;
+    private static final int SQUARE = 22;
+    private static final int PITCH_X = 30;
+    private static final int PITCH_Y = 33;
+    private static final int CELL = 18;
+    /** Ticks a new deck must sit in the slot before Best searches again. */
+    private static final int SETTLE_TICKS = 10;
+    /** Ticks to wait for the server's copy of the binder before searching without it. */
+    private static final int WAIT_FOR_BINDER = 100;
+
+    private record Region(int x, int y, int w, int h, Runnable action) {
+        boolean contains(double mouseX, double mouseY) {
+            return mouseX >= this.x && mouseX < this.x + this.w && mouseY >= this.y && mouseY < this.y + this.h;
+        }
+    }
+
+    private final Minecraft mc = Minecraft.getInstance();
+    private final BinderCache cache;
+    private final Path configFile = FMLPaths.CONFIGDIR.get().resolve("vhdeckoptimizer.json");
+    private final List<Region> regions = new ArrayList<>();
+
+    private AbstractContainerMenu menu;
+    private boolean started;
+    private int waited;
+    /** Ticks until Best searches again (a new deck in the slot, new binder cards); -1 for none. */
+    private int restartIn = -1;
+    /** The deck in the binder's slot when the search started, and as last seen. */
+    private ItemStack slotDeck = ItemStack.EMPTY;
+    private ItemStack slotSeen = ItemStack.EMPTY;
+
+    private Weights weights = new Weights();
+    private SearchQueue queue;
+    /** The Active deck's index in the queue, or -1 when there is none. */
+    private int active = -1;
+    /** The queue indices of the deck types, in decks.json order. */
+    private final List<Integer> squares = new ArrayList<>();
+    /** The deck type previewed, by its id ("" for none): kept across searches. */
+    private String selectedType = "";
+    private String message;
+
+    // The previewed layout and its text, rebuilt only when its results change.
+    private SearchQueue shownQueue;
+    private int shownDeck = -1;
+    private int shownVersion = -1;
+    private int[] shownLayout;
+    private List<Component> shownText = List.of();
+
+    private List<Component> tooltip;
+
+    BestPanel(BinderCache cache) {
+        this.cache = cache;
+    }
+
+    /** The binder has opened: ask for its cards and wait for them before searching. */
+    void open(AbstractContainerMenu menu) {
+        this.close();
+        this.menu = menu;
+        this.started = false;
+        this.waited = 0;
+        this.restartIn = -1;
+        this.message = "Reading the binder...";
+        ClientHooks.requestBinder();
+        ClientHooks.requestCores();
+    }
+
+    boolean isFor(AbstractContainerMenu menu) {
+        return this.menu == menu;
+    }
+
+    /** Stops the search (the binder closed, or the old panel opened over it). */
+    void close() {
+        if (this.queue != null) {
+            this.queue.close();
+            this.queue = null;
+        }
+        this.started = false;
+        this.shownQueue = null;
+    }
+
+    /** Searches again from scratch: settings or cards changed elsewhere. */
+    void restart() {
+        if (this.menu != null) {
+            this.start();
+        }
+    }
+
+    /** The server's copy of the whole binder has arrived. */
+    void binderArrived() {
+        if (this.started) {
+            this.restartIn = SETTLE_TICKS;
+        }
+    }
+
+    void tick() {
+        if (this.menu == null) {
+            return;
+        }
+        if (!this.started) {
+            this.waited++;
+            boolean serverSends = ClientHooks.serverSendsBinder();
+            if (this.cache.whole() || (!serverSends && this.waited >= SETTLE_TICKS) || this.waited >= WAIT_FOR_BINDER) {
+                this.start();
+            }
+            return;
+        }
+        ItemStack now = VaultAdapter.binderDeck(this.menu);
+        if (!ItemStack.matches(now, this.slotSeen)) {
+            this.slotSeen = now.copy();
+            this.restartIn = ItemStack.matches(now, this.slotDeck) ? -1 : SETTLE_TICKS;
+        }
+        if (this.restartIn > 0 && --this.restartIn == 0) {
+            this.restartIn = -1;
+            this.start();
+            return;
+        }
+        if (this.queue != null) {
+            // Read the decks a few at a time, so the binder never freezes.
+            this.queue.captureSome(this.weights, 8_000_000L);
+        }
+    }
+
+    /** Reads the decks and starts searching them. */
+    private void start() {
+        this.close();
+        this.started = true;
+        this.message = null;
+        this.weights = Weights.load(this.configFile);
+        this.slotDeck = VaultAdapter.binderDeck(this.menu).copy();
+        this.slotSeen = this.slotDeck.copy();
+        this.active = -1;
+        this.squares.clear();
+
+        List<VaultAdapter.DeckChoice> all = VaultAdapter.deckChoices(this.menu, this.mc.player, List.of());
+        List<VaultAdapter.DeckChoice> choices = new ArrayList<>();
+        VaultAdapter.DeckChoice activeDeck = null;
+        for (VaultAdapter.DeckChoice choice : all) {
+            if (!choice.isPreview() && !choice.isCoreTrial() && (choice.inBinder() || activeDeck == null && choice.label().startsWith("Equipped"))) {
+                if (activeDeck == null || choice.inBinder()) {
+                    activeDeck = choice;
+                }
+            }
+        }
+        if (activeDeck != null) {
+            this.active = 0;
+            choices.add(activeDeck);
+        }
+        for (VaultAdapter.DeckChoice choice : all) {
+            if (choice.isPreview()) {
+                this.squares.add(choices.size());
+                choices.add(choice);
+            }
+        }
+        if (choices.isEmpty()) {
+            this.message = "No deck types found in the pack's decks.json.";
+            return;
+        }
+        List<VaultAdapter.Sourced> spare = new ArrayList<>();
+        if (this.mc.player != null) {
+            for (ItemStack stack : this.mc.player.getInventory().items) {
+                if (VaultAdapter.isCard(stack)) {
+                    spare.add(new VaultAdapter.Sourced(stack.copy(), "Inventory"));
+                }
+            }
+        }
+        spare.addAll(this.cache.sourced());
+        Map<String, AutoCap> autoCaps = OptimizerOverlay.readAutoCaps(this.mc.player);
+        // Stats only for now: required cards and the Bounty target are left out (see SearchQueue).
+        this.queue = new SearchQueue(choices, spare, autoCaps, this.weights, true, true);
+        // The Active deck's full search goes first; a square clicked later jumps the queue.
+        int focus = this.selectedIndex();
+        this.queue.focus(this.active >= 0 ? this.active : Math.max(focus, 0), this.weights);
+        this.queue.begin();
+    }
+
+    /** The queue index of the previewed type, or -1. */
+    private int selectedIndex() {
+        if (this.queue == null || this.selectedType.isEmpty()) {
+            return -1;
+        }
+        for (int index : this.squares) {
+            if (this.queue.deck(index).choice.type().equals(this.selectedType)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private void select(int index) {
+        OptimizerOverlay.click();
+        String type = this.queue.deck(index).choice.type();
+        if (type.equals(this.selectedType)) {
+            this.selectedType = "";
+            return;
+        }
+        this.selectedType = type;
+        // Its full search jumps the queue.
+        this.queue.focus(index, this.weights);
+    }
+
+    // ---- Input ----
+
+    /** A click: true when it was ours (on our boxes or the preview marker), so Vault must not see it. */
+    boolean mouseClicked(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
+        for (Region region : this.regions) {
+            if (region.contains(mouseX, mouseY)) {
+                region.action().run();
+                return true;
+            }
+        }
+        return BinderLayout.over(screen, mouseX, mouseY);
+    }
+
+    /** Whether the mouse is over anything of ours. */
+    boolean over(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
+        for (Region region : this.regions) {
+            if (region.contains(mouseX, mouseY)) {
+                return true;
+            }
+        }
+        return BinderLayout.over(screen, mouseX, mouseY);
+    }
+
+    // ---- Drawing ----
+
+    /**
+     * Draws the Best column, the preview and its name line. Called just after
+     * Vault's background, so every part of the binder is drawn over it; the
+     * tooltip, if any, is drawn later by renderTooltip.
+     */
+    void render(PoseStack pose, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
+        this.regions.clear();
+        this.tooltip = null;
+        if (!BinderLayout.isPlaced(screen)) {
+            return;
+        }
+        Font font = this.mc.font;
+        int columnW = BinderLayout.columnRight(screen);
+        int x = 6;
+        int y = 6;
+
+        // Tabs: Best, and Betterer for later.
+        this.tab(pose, font, x, y, 44, "Best", true);
+        this.tab(pose, font, x + 48, y, 56, "Betterer", false);
+        font.draw(pose, "(later)", x + 110, y + 4, DIM);
+        y += 22;
+
+        font.draw(pose, "Deck types you have unlocked", x, y, WHITE);
+        y += 11;
+        SearchQueue queue = this.queue;
+        if (queue == null) {
+            font.draw(pose, font.plainSubstrByWidth(this.message == null ? "Reading the decks..." : this.message, columnW - 12), x, y, GREY);
+            return;
+        }
+        SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
+        String against = activeDeck == null ? "no deck (none in the slot or equipped)"
+            : (activeDeck.choice.inBinder() ? "the deck in the slot" : "your equipped deck");
+        font.draw(pose, font.plainSubstrByWidth("Gain = best layout vs " + against + ".", columnW - 12), x, y, GREY);
+        y += 14;
+
+        // The squares.
+        int perRow = Math.max(1, (columnW - 2 * x + (PITCH_X - SQUARE)) / PITCH_X);
+        Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
+        String activeType = activeDeck == null ? "" : activeDeck.choice.type();
+        int selected = this.selectedIndex();
+        for (int i = 0; i < this.squares.size(); i++) {
+            int index = this.squares.get(i);
+            SearchQueue.Deck deck = queue.deck(index);
+            int sx = x + (i % perRow) * PITCH_X;
+            int sy = y + (i / perRow) * PITCH_Y;
+            boolean hover = inside(mouseX, mouseY, sx, sy, SQUARE, SQUARE);
+            int edge = index == selected ? BinderLayout.GOLD : hover ? 0xFF9A9AA8 : 0xFF55566A;
+            GuiComponent.fill(pose, sx, sy, sx + SQUARE, sy + SQUARE, edge);
+            GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xFF2A2B33);
+            this.renderItem(deck.choice.icon(), sx + 3, sy + 3, 1.0F);
+            if (deck.choice.type().equals(activeType) && !activeType.isEmpty()) {
+                // Above the item: the Active deck's type.
+                pose.pushPose();
+                pose.translate(0.0, 0.0, 300.0);
+                GuiComponent.fill(pose, sx + SQUARE - 6, sy + 2, sx + SQUARE - 2, sy + 6, BinderLayout.CYAN);
+                pose.popPose();
+            }
+            Gain gain = gain(deck, activeScore);
+            this.small(pose, font, gain.text, sx + SQUARE / 2.0F, sy + SQUARE + 2, gain.colour);
+            this.regions.add(new Region(sx, sy, SQUARE, SQUARE, () -> this.select(index)));
+            if (hover) {
+                this.tooltip = this.squareTooltip(deck, gain, activeDeck, index == selected);
+            }
+        }
+        y += ((this.squares.size() + perRow - 1) / perRow) * PITCH_Y + 2;
+
+        // The legend: gold, and the blue dot.
+        int lx = x;
+        lx += font.draw(pose, "Gold", lx, y, GOLD) - lx;
+        lx += font.draw(pose, ": in the preview.  ", lx, y, GREY) - lx;
+        lx += font.draw(pose, "Blue dot", lx, y, CYAN) - lx;
+        font.draw(pose, font.plainSubstrByWidth(": your deck's type.", Math.max(0, columnW - lx - 6)), lx, y, GREY);
+        y += 12;
+        String progress = "Searched: quick " + queue.quickDoneCount() + "/" + queue.decks().size()
+            + ", full " + queue.fullDoneCount() + "/" + queue.decks().size();
+        font.draw(pose, font.plainSubstrByWidth(progress, columnW - 12), x, y, DIM);
+        y += 16;
+        font.draw(pose, font.plainSubstrByWidth("Cores and the rest of Best: coming next.", columnW - 12), x, y, DIM);
+
+        if (selected >= 0) {
+            this.drawPreview(pose, font, screen, queue, queue.deck(selected), activeScore, mouseX, mouseY);
+        }
+    }
+
+    /** Draws the tooltip for whatever of ours the mouse is over, above everything. */
+    void renderTooltip(PoseStack pose, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
+        if (this.tooltip != null) {
+            screen.renderComponentTooltip(pose, this.tooltip, mouseX, mouseY);
+        }
+    }
+
+    private record Gain(String text, int colour, double value, boolean rough, boolean known) {
+    }
+
+    /** A deck type's gain over the Active deck: its best layout's score minus the Active deck's score as it is. */
+    private static Gain gain(SearchQueue.Deck deck, Double activeScore) {
+        if (deck.captureError != null) {
+            return new Gain("!", RED, 0.0, false, false);
+        }
+        List<Annealer.Result> results = deck.best();
+        if (!deck.captured() || results == null || activeScore == null) {
+            return new Gain("...", DIM, 0.0, true, false);
+        }
+        double best = deck.currentMeetsTargets || results.isEmpty() ? deck.currentScore : Double.NEGATIVE_INFINITY;
+        if (!results.isEmpty()) {
+            best = Math.max(best, results.get(0).score());
+        }
+        double gain = best - activeScore;
+        boolean rough = deck.full == null;
+        String text = (rough ? "~" : "") + (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain);
+        int colour = gain > Shortlist.EPSILON ? (rough ? ROUGH_GREEN : GREEN) : gain < -Shortlist.EPSILON ? (rough ? ROUGH_RED : RED) : GREY;
+        return new Gain(text, colour, gain, rough, true);
+    }
+
+    private List<Component> squareTooltip(SearchQueue.Deck deck, Gain gain, SearchQueue.Deck activeDeck, boolean selected) {
+        List<Component> lines = new ArrayList<>();
+        lines.add(new TextComponent(typeName(deck.choice)));
+        if (deck.captureError != null) {
+            lines.add(new TextComponent("§c" + deck.captureError));
+        } else if (!gain.known()) {
+            lines.add(new TextComponent("§7Searching..."));
+        } else {
+            String against = activeDeck == null ? "nothing" : activeDeck.choice.inBinder() ? "the deck in the slot" : "your equipped deck";
+            lines.add(new TextComponent("§7Best layout vs " + against + ": " + gain.text()));
+            if (gain.rough()) {
+                lines.add(new TextComponent(deck.fullRunning()
+                    ? "§8Rough, from the quick pass: full search " + (int) (deck.fullProgress() * 100) + "%"
+                    : "§8Rough, from the quick pass: full search queued"));
+            } else if (deck.fullRuns > 0) {
+                lines.add(new TextComponent("§8" + deck.fullAgree + " of " + deck.fullRuns + " runs agreed on the best."));
+            }
+        }
+        lines.add(new TextComponent(selected ? "§7Click to hide the preview." : "§7Click to preview it beside your deck."));
+        return lines;
+    }
+
+    /** "Preview: The Treasure Deck (24 slots, empty)" becomes "The Treasure Deck". */
+    private static String typeName(VaultAdapter.DeckChoice choice) {
+        String label = choice.label();
+        if (label.startsWith("Preview: ")) {
+            label = label.substring("Preview: ".length());
+        }
+        int bracket = label.lastIndexOf(" (");
+        return bracket > 0 ? label.substring(0, bracket) : label;
+    }
+
+    /**
+     * The previewed type's best layout, right-aligned beside Vault's deck area
+     * and bottom-aligned with it, at the same 18 per card; its own text in a
+     * box level with Vault's stats box; and its name and gain below that. All
+     * placed from the binder's corner point, so an empty slot moves nothing.
+     */
+    private void drawPreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, SearchQueue queue, SearchQueue.Deck deck,
+                             Double activeScore, int mouseX, int mouseY) {
+        int left = BinderLayout.previewLeft(screen);
+        int right = BinderLayout.previewRight(screen);
+        int statsTop = BinderLayout.statsTop(screen);
+        int statsBottom = BinderLayout.vaultBottom(screen);
+        int nameTop = BinderLayout.nameTop(screen);
+
+        // The marker beside the binder's deck slot: which type is previewed; click to hide it.
+        int mx = screen.getGuiLeft() + BinderLayout.MARKER_X;
+        int my = screen.getGuiTop() + BinderLayout.MARKER_Y;
+        int ms = BinderLayout.MARKER_SIZE;
+        GuiComponent.fill(pose, mx, my, mx + ms, my + ms, BinderLayout.GOLD);
+        GuiComponent.fill(pose, mx + 1, my + 1, mx + ms - 1, my + ms - 1, 0xFF2A2B33);
+        this.renderItem(deck.choice.icon(), mx + (ms - 16) / 2, my + (ms - 16) / 2, 1.0F);
+        this.regions.add(new Region(mx, my, ms, ms, () -> {
+            OptimizerOverlay.click();
+            this.selectedType = "";
+        }));
+        if (inside(mouseX, mouseY, mx, my, ms, ms)) {
+            this.tooltip = List.of(new TextComponent("Previewing " + typeName(deck.choice)), new TextComponent("§7Click to hide the preview."));
+        }
+
+        // The name line, under our stats box.
+        GuiComponent.fill(pose, left, nameTop, right, nameTop + BinderLayout.NAME_H, BinderLayout.GOLD);
+        GuiComponent.fill(pose, left + 1, nameTop + 1, right - 1, nameTop + BinderLayout.NAME_H - 1, 0xFF2E2B24);
+        this.renderItem(deck.choice.icon(), left + 3, nameTop + 2, 0.625F);
+        Gain gain = gain(deck, activeScore);
+        int nx = left + 16;
+        String name = font.plainSubstrByWidth(typeName(deck.choice), right - nx - font.width(gain.text()) - 10);
+        nx = font.draw(pose, name, nx, nameTop + 3, GOLD) + 4;
+        font.draw(pose, gain.text(), nx, nameTop + 3, gain.colour());
+
+        if (!deck.captured()) {
+            font.draw(pose, deck.captureError != null ? deck.captureError : "Reading the deck...", left + 4, statsTop + 4, GREY);
+            return;
+        }
+        VaultAdapter.DeckProblem problem = deck.problem;
+        this.refreshShown(queue, deck);
+        int[] layout = this.shownLayout;
+
+        // The deck: hugging its cards like Vault's, right- and bottom-aligned.
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE;
+        int maxY = Integer.MIN_VALUE;
+        for (int slot = 0; slot < problem.slotCount(); slot++) {
+            minX = Math.min(minX, problem.slotX(slot));
+            minY = Math.min(minY, problem.slotY(slot));
+            maxX = Math.max(maxX, problem.slotX(slot));
+            maxY = Math.max(maxY, problem.slotY(slot));
+        }
+        int frameW = (maxX - minX + 1) * CELL + 14;
+        int frameH = (maxY - minY + 1) * CELL + 14;
+        int fx = right - frameW;
+        int fy = statsTop - 1 - frameH;
+        GuiComponent.fill(pose, fx, fy, fx + frameW, fy + frameH, BinderLayout.GOLD);
+        GuiComponent.fill(pose, fx + 1, fy + 1, fx + frameW - 1, fy + frameH - 1, 0xFFD9BE93);
+        for (int slot = 0; slot < problem.slotCount(); slot++) {
+            int cx = fx + 7 + (problem.slotX(slot) - minX) * CELL;
+            int cy = fy + 7 + (problem.slotY(slot) - minY) * CELL;
+            GuiComponent.fill(pose, cx, cy, cx + CELL - 1, cy + CELL - 1, problem.slotArcane(slot) ? 0xFF6A4C8A : 0xFF8B6B43);
+            int kind = layout == null ? -1 : layout[slot];
+            if (kind >= 0) {
+                this.mc.getItemRenderer().renderAndDecorateItem(problem.kindStack(kind), cx + 1, cy + 1);
+            }
+            if (inside(mouseX, mouseY, cx, cy, CELL - 1, CELL - 1)) {
+                List<Component> lines = new ArrayList<>();
+                if (kind >= 0) {
+                    lines.addAll(screen.getTooltipFromItem(problem.kindStack(kind)));
+                    lines.add(new TextComponent("§8Found in: " + problem.kindSources(kind)));
+                } else {
+                    lines.add(new TextComponent(problem.slotArcane(slot) ? "Empty arcane slot" : "Empty slot"));
+                }
+                this.tooltip = lines;
+            }
+        }
+        if (layout == null) {
+            font.draw(pose, "Searching...", fx + 7, fy - 10, GREY);
+        }
+
+        // Its own text, level with Vault's stats box.
+        GuiComponent.fill(pose, left, statsTop, right, statsBottom, BinderLayout.GOLD);
+        GuiComponent.fill(pose, left + 1, statsTop + 1, right - 1, statsBottom - 1, 0xFFC6C6C6);
+        GuiComponent.fill(pose, left + 6, statsTop + 6, right - 6, statsBottom - 6, 0xFF8B8B8B);
+        int textW = right - left - 16;
+        List<FormattedCharSequence> lines = new ArrayList<>();
+        for (Component line : this.shownText) {
+            lines.addAll(font.split(line, textW));
+        }
+        int rows = Math.max(1, (statsBottom - 6 - (statsTop + 9)) / 10);
+        boolean cut = lines.size() > rows;
+        for (int row = 0; row < Math.min(rows, lines.size()); row++) {
+            int ty = statsTop + 9 + row * 10;
+            if (cut && row == rows - 1) {
+                font.draw(pose, "... (hover for the rest)", left + 9, ty, 0xD0D0D0);
+            } else {
+                font.draw(pose, lines.get(row), left + 9, ty, WHITE);
+            }
+        }
+        if (cut && inside(mouseX, mouseY, left, statsTop, right - left, statsBottom - statsTop)) {
+            this.tooltip = new ArrayList<>(this.shownText);
+        }
+    }
+
+    /** Picks up the previewed deck's best layout and its text, when its results have changed. */
+    private void refreshShown(SearchQueue queue, SearchQueue.Deck deck) {
+        if (queue == this.shownQueue && deck.index == this.shownDeck && deck.version == this.shownVersion) {
+            return;
+        }
+        this.shownQueue = queue;
+        this.shownDeck = deck.index;
+        this.shownVersion = deck.version;
+        List<Annealer.Result> results = deck.best();
+        if (results == null) {
+            this.shownLayout = null;
+            this.shownText = List.of();
+            return;
+        }
+        int[] layout = results.isEmpty() ? deck.problem.current() : results.get(0).layout();
+        this.shownLayout = layout.clone();
+        try {
+            this.shownText = deck.viewEvaluator.deckText(layout);
+        } catch (RuntimeException e) {
+            this.shownText = List.of(new TextComponent("Could not build the deck's text: " + e));
+        }
+    }
+
+    private void tab(PoseStack pose, Font font, int x, int y, int w, String label, boolean on) {
+        GuiComponent.fill(pose, x, y, x + w, y + 16, on ? BinderLayout.GOLD : 0xFF3A3B46);
+        GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + 15, on ? 0xFF3B3E4E : 0xFF24252E);
+        font.draw(pose, label, x + (w - font.width(label)) / 2.0F, y + 4, on ? GOLD : DIM);
+    }
+
+    /** Text at three-quarter size, centred on cx. */
+    private void small(PoseStack pose, Font font, String text, float cx, float y, int colour) {
+        pose.pushPose();
+        pose.translate(cx, y, 0.0);
+        pose.scale(0.75F, 0.75F, 1.0F);
+        font.draw(pose, text, -font.width(text) / 2.0F, 0, colour);
+        pose.popPose();
+    }
+
+    private static boolean inside(double mouseX, double mouseY, int x, int y, int w, int h) {
+        return mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
+    }
+
+    /** Draws an item icon, scaled (1 = the usual 16 pixels). */
+    private void renderItem(ItemStack stack, int x, int y, float scale) {
+        if (stack == null || stack.isEmpty()) {
+            return;
+        }
+        PoseStack view = RenderSystem.getModelViewStack();
+        view.pushPose();
+        view.translate(x, y, 0.0F);
+        view.scale(scale, scale, 1.0F);
+        RenderSystem.applyModelViewMatrix();
+        this.mc.getItemRenderer().renderAndDecorateItem(stack, 0, 0);
+        view.popPose();
+        RenderSystem.applyModelViewMatrix();
+    }
+}

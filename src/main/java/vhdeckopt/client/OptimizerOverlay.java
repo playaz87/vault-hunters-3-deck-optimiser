@@ -181,7 +181,7 @@ final class OptimizerOverlay {
     }
 
     /** The game's limit for each capped stat, what the player already has, and the equipped deck's share of it. */
-    private static Map<String, AutoCap> readAutoCaps(Player player) {
+    static Map<String, AutoCap> readAutoCaps(Player player) {
         Map<String, Double> deck = VaultAdapter.equippedDeckTotals(player);
         Map<String, AutoCap> caps = new HashMap<>();
         for (Map.Entry<String, VaultAdapter.GameCap> entry : VaultAdapter.gameCaps(player).entrySet()) {
