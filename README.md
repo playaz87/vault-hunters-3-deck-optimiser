@@ -66,7 +66,10 @@ The panel shows:
   [Trying a core](#trying-a-core)). After those comes an empty deck of every
   type in the pack's `config/the_vault/card/decks.json`, shown in blue, so you
   can see how your cards would do in a shape you do not own. Previews have no
-  cores, and deck types the config marks as unobtainable are left out.
+  cores, and deck types the config marks as unobtainable are left out. So are
+  types you have not unlocked: a craftable deck counts once its recipe is
+  discovered, and a deck with no recipe (a drop or reward, like Cactus) once
+  you own one. Each deck shows its icon.
   Cards sitting in your other decks are left out unless you switch on
   **Cards from my other decks** (under Required cards, when you have more
   than one deck). Apply cannot take cards out of another deck, so a layout

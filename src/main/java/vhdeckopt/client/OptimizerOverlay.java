@@ -1,5 +1,6 @@
 package vhdeckopt.client;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -607,7 +608,8 @@ final class OptimizerOverlay {
             VaultAdapter.DeckChoice chosen = this.choices.get(this.choice);
             String name = chosen.label() + "  §8" + (this.choice + 1) + "/" + this.choices.size();
             int colour = chosen.isPreview() ? 0x9FD0FF : chosen.isCoreTrial() ? TRIAL : WHITE;
-            font.draw(pose, font.plainSubstrByWidth(name, width - 68), 60, DECK_Y, colour);
+            this.renderItem(chosen.icon(), 60, DECK_Y - 1, 0.625F);
+            font.draw(pose, font.plainSubstrByWidth(name, width - 80), 72, DECK_Y, colour);
             if (inside(mouseX, mouseY, 8, DECK_Y - 1, LEFT_W + 60, 12)) {
                 List<Component> lines = new ArrayList<>();
                 lines.add(new TextComponent("Choose which deck to optimize"));
@@ -1089,7 +1091,8 @@ final class OptimizerOverlay {
                 GuiComponent.fill(pose, tableX - 2, ry - 1, width - 8, ry + ROW - 1, deck.index == this.choice ? 0x50FFFFFF : 0x25FFFFFF);
             }
             int colour = deck.choice.isPreview() ? 0x9FD0FF : deck.choice.isCoreTrial() ? TRIAL : WHITE;
-            font.draw(pose, font.plainSubstrByWidth(deck.choice.label(), nameW), tableX, ry, colour);
+            this.renderItem(deck.choice.icon(), tableX, ry - 1, 0.625F);
+            font.draw(pose, font.plainSubstrByWidth(deck.choice.label(), nameW - 12), tableX + 12, ry, colour);
 
             List<Annealer.Result> results = deck.best();
             if (deck.captureError != null) {
@@ -1218,5 +1221,20 @@ final class OptimizerOverlay {
             text = text.replaceAll("0+$", "").replaceAll("\\.$", "");
         }
         return text.equals("-0") ? "0" : text;
+    }
+
+    /** Draws an item icon shrunk by scale (a 16-pixel item at 0.625 is 10 pixels, one text row). */
+    private void renderItem(ItemStack stack, int x, int y, float scale) {
+        if (stack == null || stack.isEmpty()) {
+            return;
+        }
+        PoseStack view = RenderSystem.getModelViewStack();
+        view.pushPose();
+        view.translate(x, y, 0.0F);
+        view.scale(scale, scale, 1.0F);
+        RenderSystem.applyModelViewMatrix();
+        this.mc.getItemRenderer().renderAndDecorateItem(stack, 0, 0);
+        view.popPose();
+        RenderSystem.applyModelViewMatrix();
     }
 }
