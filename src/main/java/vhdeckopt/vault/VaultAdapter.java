@@ -51,6 +51,7 @@ import net.minecraftforge.items.CapabilityItemHandler;
 import net.minecraftforge.items.IItemHandler;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.TextComponent;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
@@ -621,6 +622,20 @@ public final class VaultAdapter {
         return problem;
     }
 
+    /** The cards in this deck, one stack each, or none when it cannot be read. Client side. */
+    public static List<ItemStack> deckCards(DeckChoice choice) {
+        List<ItemStack> out = new ArrayList<>();
+        CardDeck deck = buildDeck(choice);
+        if (deck != null) {
+            for (Card card : deck.getCards().values()) {
+                if (card != null && !card.getEntries().isEmpty()) {
+                    out.add(CardItem.create(card));
+                }
+            }
+        }
+        return out;
+    }
+
     /** A stat the game caps: its limit for this player, and the player's total of it from everything worn. */
     public record GameCap(double limit, double total) {
     }
@@ -936,6 +951,8 @@ public final class VaultAdapter {
         private final Map<String, Integer> kindByKey = new LinkedHashMap<>();
         private final Map<VaultGearAttribute<?>, Integer> attributeIndex = new IdentityHashMap<>();
         private final List<String> attributeKeys = new ArrayList<>();
+        /** Attributes some card gives as a number; the rest (ability level) only count as 1 each. */
+        private final List<Boolean> numeric = new ArrayList<>();
         private double[] norms = new double[0];
         private int[] current = new int[0];
         /** Resource cards the deck's Bounty core needs, or 0 without one. */
@@ -985,7 +1002,11 @@ public final class VaultAdapter {
                                 index = this.attributeKeys.size();
                                 this.attributeIndex.put(instance.getAttribute(), index);
                                 this.attributeKeys.add(String.valueOf(instance.getAttribute().getRegistryName()));
+                                this.numeric.add(false);
                                 largest.add(0.0);
+                            }
+                            if (instance.getValue() instanceof Number) {
+                                this.numeric.set(index, true);
                             }
                             largest.set(index, Math.max(largest.get(index), Math.abs(numeric(instance.getValue()))));
                         }
@@ -1112,6 +1133,11 @@ public final class VaultAdapter {
             return this.attributeKeys;
         }
 
+        /** Whether this attribute is a number (not, for example, an ability's level, which names an ability). */
+        public boolean isNumeric(int attribute) {
+            return attribute < this.numeric.size() && this.numeric.get(attribute);
+        }
+
         /** Resource cards the deck's Bounty core needs, or 0 if it has none. */
         public int resourceMinimum() {
             return this.resourceMinimum;
@@ -1216,6 +1242,12 @@ public final class VaultAdapter {
             fresh.place(layout);
             List<Component> lines = new ArrayList<>();
             fresh.deck.addText(lines, lines.size(), TooltipFlag.Default.NORMAL, 0.0F);
+            if (lines.isEmpty()) {
+                // An empty deck has no text of its own: show at least its sockets.
+                int sockets = fresh.deck.getSocketCount();
+                int used = fresh.deck.getModifiers().size();
+                lines.add(new TextComponent("Sockets: " + "●".repeat(Math.min(used, sockets)) + "○".repeat(Math.max(0, sockets - used))));
+            }
             return lines;
         }
 

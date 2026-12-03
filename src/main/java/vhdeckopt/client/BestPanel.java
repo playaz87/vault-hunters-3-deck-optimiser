@@ -73,6 +73,8 @@ final class BestPanel {
     private final BinderCache cache;
     private final Path configFile = FMLPaths.CONFIGDIR.get().resolve("vhdeckoptimizer.json");
     private final List<Region> regions = new ArrayList<>();
+    /** The strip above the binder: stats, the Active deck's layouts and Apply, status. */
+    private final ActiveStrip strip = new ActiveStrip(this);
 
     private AbstractContainerMenu menu;
     private boolean started;
@@ -84,6 +86,9 @@ final class BestPanel {
     private ItemStack slotSeen = ItemStack.EMPTY;
 
     private Weights weights = new Weights();
+    private Map<String, AutoCap> autoCaps = Map.of();
+    /** Weights or caps changed since the last search: Re-run lights up. */
+    private boolean settingsChanged;
     private SearchQueue queue;
     /** The Active deck's index in the queue, or -1 when there is none. */
     private int active = -1;
@@ -180,6 +185,8 @@ final class BestPanel {
         this.started = true;
         this.message = null;
         this.weights = Weights.load(this.configFile);
+        this.settingsChanged = false;
+        this.strip.reset();
         this.slotDeck = VaultAdapter.binderDeck(this.menu).copy();
         this.slotSeen = this.slotDeck.copy();
         this.active = -1;
@@ -218,9 +225,17 @@ final class BestPanel {
             }
         }
         spare.addAll(this.cache.sourced());
-        Map<String, AutoCap> autoCaps = OptimizerOverlay.readAutoCaps(this.mc.player);
+        this.autoCaps = OptimizerOverlay.readAutoCaps(this.mc.player);
         // Stats only for now: required cards and the Bounty target are left out (see SearchQueue).
-        this.queue = new SearchQueue(choices, spare, autoCaps, this.weights, true, true);
+        this.queue = new SearchQueue(choices, spare, this.autoCaps, this.weights, true, true);
+        if (activeDeck != null) {
+            // Previews may use your deck's cards too: you would move them into the new deck.
+            List<VaultAdapter.Sourced> yours = new ArrayList<>();
+            for (ItemStack card : VaultAdapter.deckCards(activeDeck)) {
+                yours.add(new VaultAdapter.Sourced(card, "Your deck"));
+            }
+            this.queue.previewCards(yours);
+        }
         // The Active deck's full search goes first; a square clicked later jumps the queue.
         int focus = this.selectedIndex();
         this.queue.focus(this.active >= 0 ? this.active : Math.max(focus, 0), this.weights);
@@ -252,10 +267,66 @@ final class BestPanel {
         this.queue.focus(index, this.weights);
     }
 
+    // ---- For the strip above the binder ----
+
+    SearchQueue queue() {
+        return this.queue;
+    }
+
+    int activeIndex() {
+        return this.active;
+    }
+
+    Weights weights() {
+        return this.weights;
+    }
+
+    Map<String, AutoCap> autoCaps() {
+        return this.autoCaps;
+    }
+
+    AbstractContainerMenu menu() {
+        return this.menu;
+    }
+
+    BinderCache cache() {
+        return this.cache;
+    }
+
+    boolean settingsChanged() {
+        return this.settingsChanged;
+    }
+
+    /** A weight or cap changed: save it for both panels, and light Re-run. */
+    void weightsChanged() {
+        this.weights.save(this.configFile);
+        this.settingsChanged = true;
+    }
+
+    /** Searches every deck again with the current weights and caps. */
+    void rerun() {
+        if (this.queue != null) {
+            this.settingsChanged = false;
+            this.queue.restart(this.weights);
+        }
+    }
+
+    /** The server's answer to Apply. When cards moved, read everything again. */
+    void applyResult(boolean applied, String text) {
+        this.strip.applyResult(applied, text);
+        if (applied) {
+            ClientHooks.requestBinder();
+            this.restartIn = ClientHooks.serverSendsBinder() ? 60 : SETTLE_TICKS;
+        }
+    }
+
     // ---- Input ----
 
     /** A click: true when it was ours (on our boxes or the preview marker), so Vault must not see it. */
     boolean mouseClicked(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
+        if (this.strip.mouseClicked(mouseX, mouseY)) {
+            return true;
+        }
         for (Region region : this.regions) {
             if (region.contains(mouseX, mouseY)) {
                 region.action().run();
@@ -265,8 +336,23 @@ final class BestPanel {
         return BinderLayout.over(screen, mouseX, mouseY);
     }
 
+    boolean keyPressed(int key) {
+        return this.strip.keyPressed(key);
+    }
+
+    boolean charTyped(char c) {
+        return this.strip.charTyped(c);
+    }
+
+    boolean scroll(AbstractContainerScreen<?> screen, double delta, double mouseX, double mouseY) {
+        return BinderLayout.isPlaced(screen) && this.strip.scroll(delta, mouseX, mouseY, screen);
+    }
+
     /** Whether the mouse is over anything of ours. */
     boolean over(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
+        if (this.strip.over(mouseX, mouseY)) {
+            return true;
+        }
         for (Region region : this.regions) {
             if (region.contains(mouseX, mouseY)) {
                 return true;
@@ -304,6 +390,7 @@ final class BestPanel {
         SearchQueue queue = this.queue;
         if (queue == null) {
             font.draw(pose, font.plainSubstrByWidth(this.message == null ? "Reading the decks..." : this.message, columnW - 12), x, y, GREY);
+            this.strip.render(pose, screen, mouseX, mouseY);
             return;
         }
         SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
@@ -349,22 +436,27 @@ final class BestPanel {
         lx += font.draw(pose, ": in the preview.  ", lx, y, GREY) - lx;
         lx += font.draw(pose, "Blue dot", lx, y, CYAN) - lx;
         font.draw(pose, font.plainSubstrByWidth(": your deck's type.", Math.max(0, columnW - lx - 6)), lx, y, GREY);
-        y += 12;
-        String progress = "Searched: quick " + queue.quickDoneCount() + "/" + queue.decks().size()
-            + ", full " + queue.fullDoneCount() + "/" + queue.decks().size();
-        font.draw(pose, font.plainSubstrByWidth(progress, columnW - 12), x, y, DIM);
         y += 16;
         font.draw(pose, font.plainSubstrByWidth("Cores and the rest of Best: coming next.", columnW - 12), x, y, DIM);
 
         if (selected >= 0) {
             this.drawPreview(pose, font, screen, queue, queue.deck(selected), activeScore, mouseX, mouseY);
         }
+        this.strip.render(pose, screen, mouseX, mouseY);
+    }
+
+    /** Drawn after Vault, above its cards: the selected layout's moves on Vault's deck area. */
+    void renderOver(PoseStack pose, AbstractContainerScreen<?> screen) {
+        if (BinderLayout.isPlaced(screen)) {
+            this.strip.renderMoves(pose, screen);
+        }
     }
 
     /** Draws the tooltip for whatever of ours the mouse is over, above everything. */
     void renderTooltip(PoseStack pose, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
-        if (this.tooltip != null) {
-            screen.renderComponentTooltip(pose, this.tooltip, mouseX, mouseY);
+        List<Component> lines = this.tooltip != null ? this.tooltip : this.strip.tooltip();
+        if (lines != null) {
+            screen.renderComponentTooltip(pose, lines, mouseX, mouseY);
         }
     }
 
