@@ -20,8 +20,9 @@ import vhdeckopt.vault.VaultAdapter;
  * Order of work, whatever is picked first always jumping the queue:
  *  1. the full search of the deck on screen;
  *  2. a quick pass over every deck (one short run each), for rough numbers;
- *  3. full searches of the player's own decks (not previews or core trials).
- * Previews and core trials get a full search once they are picked.
+ *  3. full searches of the player's own decks (not previews or core trials),
+ *     or of every deck when made with fullForAll (the Best column).
+ * Otherwise previews and core trials get a full search once they are picked.
  *
  * The unit of work is one restart of one deck, so a full search spreads over
  * all the threads. Each thread scores on its own Evaluator (Vault's scoring is
@@ -119,6 +120,10 @@ final class SearchQueue {
     private final int restarts;
     private final int quickIterations;
     private final boolean useOtherDecks;
+    /** Every deck gets a full search without being picked, previews too (the Best column's squares). */
+    private final boolean fullForAll;
+    /** Weighted stats only: required cards and the Bounty resource-card target are ignored (the Best column). */
+    private final boolean statsOnly;
     private final long seed = System.nanoTime();
 
     private volatile int generation;
@@ -131,6 +136,18 @@ final class SearchQueue {
     private volatile long captureNanos;
 
     SearchQueue(List<VaultAdapter.DeckChoice> choices, List<VaultAdapter.Sourced> spare, Map<String, AutoCap> autoCaps, Weights weights) {
+        this(choices, spare, autoCaps, weights, false, false);
+    }
+
+    /**
+     * As above. With fullForAll, every deck gets a full search after the quick
+     * pass, not just your own; with statsOnly, required cards and the Bounty
+     * target are left out of every search.
+     */
+    SearchQueue(List<VaultAdapter.DeckChoice> choices, List<VaultAdapter.Sourced> spare, Map<String, AutoCap> autoCaps, Weights weights,
+                boolean fullForAll, boolean statsOnly) {
+        this.fullForAll = fullForAll;
+        this.statsOnly = statsOnly;
         this.choices = choices;
         this.spare = spare;
         this.autoCaps = autoCaps;
@@ -204,7 +221,7 @@ final class SearchQueue {
             deck.problem = problem;
             this.prepare(deck, weights);
             synchronized (this) {
-                this.addEvaluators(deck, deck.own() || deck.index == this.focus ? this.fullWorkers() : 1);
+                this.addEvaluators(deck, this.searchedInFull(deck) || deck.index == this.focus ? this.fullWorkers() : 1);
                 this.notifyAll();
             }
         } catch (RuntimeException e) {
@@ -279,7 +296,7 @@ final class SearchQueue {
         }
         Scoring scoring = new Scoring(w, deck.problem.norms(), caps);
         int[] required = new int[deck.problem.kindCount()];
-        for (Map.Entry<String, Integer> entry : RequiredCards.all().entrySet()) {
+        for (Map.Entry<String, Integer> entry : this.statsOnly ? Map.<String, Integer>of().entrySet() : RequiredCards.all().entrySet()) {
             int kind = deck.problem.kindOf(entry.getKey());
             if (kind >= 0) {
                 required[kind] = Math.min(entry.getValue(), deck.problem.available(kind));
@@ -287,9 +304,25 @@ final class SearchQueue {
         }
         deck.scoring = scoring;
         deck.required = required;
-        deck.resourceMinimum = weights.aimForBounty ? deck.problem.resourceMinimum() : 0;
+        deck.resourceMinimum = weights.aimForBounty && !this.statsOnly ? deck.problem.resourceMinimum() : 0;
         deck.currentMeetsTargets = meetsTargets(problem(deck), deck.problem.current());
         deck.currentScore = scoring.score(deck.viewEvaluator.totals(deck.problem.current()));
+    }
+
+    /** Whether this deck gets a full search without being picked. */
+    private boolean searchedInFull(Deck deck) {
+        return this.fullForAll || deck.own();
+    }
+
+    /** Decks that have finished their full search. */
+    int fullDoneCount() {
+        int n = 0;
+        for (Deck deck : this.decks) {
+            if (deck.full != null) {
+                n++;
+            }
+        }
+        return n;
     }
 
     private int fullWorkers() {
@@ -455,7 +488,7 @@ final class SearchQueue {
             }
         }
         for (Deck deck : this.decks) {
-            if (deck.own()) {
+            if (this.searchedInFull(deck)) {
                 unit = this.fullUnit(deck);
                 if (unit != null) {
                     return unit;

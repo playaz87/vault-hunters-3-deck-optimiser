@@ -56,9 +56,35 @@ allowed there.
 The binder screen itself is slid to the bottom-right corner, above the row
 where JEI keeps its two buttons. That leaves a column on the left, a strip
 above the binder and room to the left of the binder's deck area, where the
-new panel is being built (for now these are empty, labelled boxes; clicks on
-them never reach the binder). Everything in the binder works as before. On a
-screen too small for this, the binder stays where the game puts it.
+new panel is being built. Clicks on it never reach the binder. Everything in
+the binder works as before. On a screen too small for this, the binder stays
+where the game puts it and none of the below shows.
+
+### Best (the new panel, being built)
+
+Always on while the binder is open. The **Best** column on the left has a
+square for every deck type you have unlocked, each showing what the best
+layout of a fresh deck of that type would gain over your deck as it is now:
+the deck in the binder's slot, or your equipped deck when the slot is empty.
+A grey `~` number is rough, from a quick pass; it turns green (better) or red
+(worse) once that type's full search is done. A blue dot marks your deck's
+own type. Hover a square for details.
+
+Click a square to preview that type: its best layout appears beside the
+binder's deck area at the same size, gold-edged, with the deck's own text
+under it level with the binder's, and the type's name and gain below that.
+A small gold square under the old Best button shows which type is
+previewed; click it, or the square again, to hide the preview. A preview is
+only a look: it moves nothing.
+
+Best searches your deck first, then a quick pass of every type, then each
+type in full; a square you click jumps the queue. It waits for the server's
+copy of the whole binder, then searches again when a different deck goes
+into the slot or the binder's cards change. It uses the weights and caps
+saved by the old panel, and searches weighted stats only: required cards and
+the Bounty target are left out (they belong to a later resource mode).
+
+### The old panel
 
 Until the new panel is finished, **Best** opens the old one. The panel shows:
 
@@ -137,9 +163,8 @@ Some cards score nothing but you still want them in the deck: resource and
 task cards, or the resource cards a Bounty core needs. Mark them as required
 and every suggestion keeps them, placed where they cost the least score.
 
-- In the binder (with the panel closed), **Alt+click** a card in the binder or
-  your inventory. Required cards get a gold outline. Alt+click again to stop.
-- In the panel, click a card in the deck grid.
+- In the panel, click a card in the deck grid. (Alt+click in the binder is
+  switched off while Best is a stats-only search.)
 - Under **Required cards** in the panel, `-` / `+` set how many copies are
   required.
 
