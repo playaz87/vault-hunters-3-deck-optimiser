@@ -6,9 +6,12 @@ the best arrangement of your cards in a deck, scored with weights you set per
 attribute, and shows the top layouts next to your current one.
 
 - **Client only:** it shows suggestions and nothing else. It sends nothing to
-  the server and moves no items.
-- **Client and server:** with the same JAR on the server, an **Apply** button
-  has the server move the cards into the layout you picked.
+  the server and moves no items. It only knows the binder pages you flip
+  through.
+- **Client and server:** with the same JAR on the server, the server sends
+  every card in the binder when you press **Best**, so there is no need to
+  flip pages, and an **Apply** button has the server move the cards into the
+  layout you picked.
 
 Scores come from the Vault mod's own deck code, so scaling cards, conditions,
 greed cards and deck modifiers count exactly as they do in the game.
@@ -42,9 +45,12 @@ allowed there.
 
 1. Open a Card Binder. Put your deck in its deck slot, or leave the slot empty
    to use the deck you have equipped.
-2. Flip through the binder's pages. The server only sends the page on screen,
-   so the mod knows only the cards on pages you have looked at since opening
-   the binder. Cards in your inventory and in the deck are always included.
+2. If the server has the mod, skip this step: it sends every card in the
+   binder when you press **Best**, and the panel restarts with them a moment
+   later. Otherwise, flip through the binder's pages: the server only sends
+   the page on screen, so the mod knows only the cards on pages you have
+   looked at since opening the binder. Cards in your inventory and in the deck
+   are always included.
 3. Press **Best** (under the deck slot).
 
 The panel shows:
@@ -94,8 +100,9 @@ until the game closes. Press **Re-run** after changing them.
 
 If a required card cannot go in (for example an arcane card with no free
 arcane slot), the panel says how many did not fit. A required card you have
-not shown the mod (not in a deck, a binder page you looked at, or your
-inventory) is listed as not found.
+not shown the mod (not in a deck, the binder, or your inventory; without the
+mod on the server, only binder pages you looked at count) is listed as not
+found.
 
 ## Caps
 
@@ -144,8 +151,9 @@ Select a suggestion for the deck in the binder's deck slot and click
 It cannot rearrange an equipped deck or one in your inventory, and it cannot
 take cards out of your other decks; put the deck in the binder's slot first.
 It never puts cores into sockets, so a core trial cannot be applied.
-After applying, the binder's storage has changed, so flip through its pages
-again before the next run.
+After applying, the panel reads everything again: with the server sending the
+binder, at once; otherwise flip through the binder's pages again before the
+next run.
 
 ## How the score works
 

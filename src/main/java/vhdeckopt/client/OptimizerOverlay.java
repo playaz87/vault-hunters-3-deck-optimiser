@@ -133,6 +133,7 @@ final class OptimizerOverlay {
     /** Finds the decks on offer and opens the first (binder slot, else equipped, else inventory, else a preview). */
     void start(AbstractContainerMenu menu) {
         this.menu = menu;
+        this.rescanIn = -1;
         this.weights = Weights.load(this.configFile);
         String previous = this.choices.isEmpty() ? null : this.choices.get(this.choice).label();
         this.choices = VaultAdapter.deckChoices(menu, this.mc.player);
@@ -180,8 +181,10 @@ final class OptimizerOverlay {
         this.notice = text;
         this.noticeGood = applied;
         if (applied) {
-            // Give the server's slot updates a moment to arrive, then read everything again.
-            this.rescanIn = 10;
+            // Read everything again: from the server's fresh copy of the binder when it can send one
+            // (its arrival restarts the panel), else once the server's slot updates have arrived.
+            ClientHooks.requestBinder();
+            this.rescanIn = ClientHooks.serverSendsBinder() ? 60 : 10;
         }
     }
 
@@ -514,11 +517,17 @@ final class OptimizerOverlay {
             }
         }
         if (inside(mouseX, mouseY, barX, BAR_Y, 50, 14)) {
-            tooltip = List.of(new TextComponent("Read the decks, inventory and binder cards again"),
-                new TextComponent("§7Flip through the binder's pages first; only"),
-                new TextComponent("§7pages you have looked at are known."));
+            tooltip = ClientHooks.serverSendsBinder()
+                ? List.of(new TextComponent("Read the decks, inventory and binder cards again"),
+                    new TextComponent("§7The server sends every card in the binder."))
+                : List.of(new TextComponent("Read the decks, inventory and binder cards again"),
+                    new TextComponent("§7Flip through the binder's pages first; only"),
+                    new TextComponent("§7pages you have looked at are known."));
         }
-        barX += this.button(pose, barX, BAR_Y, 50, "Rescan", mouseX, mouseY, () -> this.start(this.menu)) + 4;
+        barX += this.button(pose, barX, BAR_Y, 50, "Rescan", mouseX, mouseY, () -> {
+            this.start(this.menu);
+            ClientHooks.requestBinder();
+        }) + 4;
         if (this.problem != null) {
             String view = this.statsView ? "Weights" : "Deck stats";
             if (inside(mouseX, mouseY, barX, BAR_Y, 64, 14)) {
@@ -602,8 +611,10 @@ final class OptimizerOverlay {
             return;
         }
 
-        String pool = this.problem.totalCards() + " cards known (" + this.problem.kindCount() + " distinct), "
-            + this.cache.size() + " from binder pages " + this.cache.pagesSeen() + "/" + VaultAdapter.binderPages(this.menu);
+        String pool = this.problem.totalCards() + " cards known (" + this.problem.kindCount() + " distinct), " + this.cache.size()
+            + (this.cache.whole() ? " from the whole binder"
+            : ClientHooks.serverSendsBinder() ? " from the binder so far (reading the rest)"
+            : " from binder pages " + this.cache.pagesSeen() + "/" + VaultAdapter.binderPages(this.menu));
         if (this.notice != null) {
             font.draw(pose, font.plainSubstrByWidth(this.notice, Math.max(0, width - barX - 8)), barX, BAR_Y + 3, this.noticeGood ? GREEN : RED);
         } else {

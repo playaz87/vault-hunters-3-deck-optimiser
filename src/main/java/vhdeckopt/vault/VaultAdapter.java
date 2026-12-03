@@ -117,6 +117,38 @@ public final class VaultAdapter {
         return ((CardBinderContainer) menu).getTotalPages();
     }
 
+    /**
+     * SERVER SIDE. Every card in the storage of the binder the player has
+     * open, with its storage index, or null if that binder is no longer open.
+     */
+    public static List<Seen> binderCards(ServerPlayer player, int containerId) {
+        if (!(player.containerMenu instanceof CardBinderContainer menu) || menu.containerId != containerId || !menu.stillValid(player)) {
+            return null;
+        }
+        Container storage = binderStorage(menu);
+        List<Seen> out = new ArrayList<>();
+        if (storage == null) {
+            return out;
+        }
+        for (int i = 0; i < storage.getContainerSize(); i++) {
+            ItemStack stack = storage.getItem(i);
+            if (isCard(stack)) {
+                out.add(new Seen(i, stack.copy()));
+            }
+        }
+        return out;
+    }
+
+    /** The binder's card storage (every page, not just the one on screen), or null. */
+    private static Container binderStorage(CardBinderContainer menu) {
+        for (Slot slot : menu.slots) {
+            if (slot instanceof CardBinderContainer.CardSlot) {
+                return slot.container;
+            }
+        }
+        return null;
+    }
+
     /** A card the player could use, and where it was seen. */
     public record Sourced(ItemStack stack, String source) {
     }
@@ -369,13 +401,7 @@ public final class VaultAdapter {
             return "The binder is no longer open.";
         }
         CardDeckContainer deckSlots = menu.getDeckContainer();
-        Container storage = null;
-        for (Slot slot : menu.slots) {
-            if (slot instanceof CardBinderContainer.CardSlot) {
-                storage = slot.container;
-                break;
-            }
-        }
+        Container storage = binderStorage(menu);
         if (deckSlots == null || storage == null) {
             return "There is no deck in the binder's deck slot.";
         }
