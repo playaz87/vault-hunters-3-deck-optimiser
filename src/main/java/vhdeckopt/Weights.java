@@ -75,6 +75,11 @@ public final class Weights {
         return this.defaultWeight;
     }
 
+    /** Whether any weight has been set by the player (the rest use the default). */
+    public boolean anySet() {
+        return !this.weights.isEmpty();
+    }
+
     public void set(String attribute, double weight) {
         this.weights.put(attribute, Math.round(weight * 100.0) / 100.0);
     }

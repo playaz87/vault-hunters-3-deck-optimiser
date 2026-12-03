@@ -166,7 +166,7 @@ final class BinderLayout {
         // The Best column: its content is drawn by BestPanel.
         out.add(new Box(0, 0, previewX - GAP, bottom, null, null, 0xFFFFFFFF, true));
         out.add(new Box(previewX, 0, screen.width - previewX, top + VAULT_TOP - GAP,
-            "Stats  ·  Best layouts  ·  Status", "Coming in 4c", 0xFFFFFFFF, true));
+            null, null, 0xFFFFFFFF, true));
         // The preview and its name line: drawn by BestPanel when a type is previewed, blank otherwise.
         out.add(new Box(previewX, top + VAULT_TOP, PREVIEW_W, VAULT_BOTTOM - VAULT_TOP, null, null, GOLD, false));
         out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, GOLD, false));

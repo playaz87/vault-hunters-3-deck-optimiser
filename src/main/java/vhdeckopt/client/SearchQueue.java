@@ -124,6 +124,8 @@ final class SearchQueue {
     private final boolean fullForAll;
     /** Weighted stats only: required cards and the Bounty resource-card target are ignored (the Best column). */
     private final boolean statsOnly;
+    /** Extra cards for previews only: the cards in your own deck, which you would move into the new one. */
+    private List<VaultAdapter.Sourced> previewCards = List.of();
     private final long seed = System.nanoTime();
 
     private volatile int generation;
@@ -212,7 +214,12 @@ final class SearchQueue {
         }
         long started = System.nanoTime();
         try {
-            VaultAdapter.DeckProblem problem = VaultAdapter.capture(deck.choice, this.choices, this.spare, this.useOtherDecks);
+            List<VaultAdapter.Sourced> pool = this.spare;
+            if (deck.choice.isPreview() && !this.previewCards.isEmpty()) {
+                pool = new ArrayList<>(this.spare);
+                pool.addAll(this.previewCards);
+            }
+            VaultAdapter.DeckProblem problem = VaultAdapter.capture(deck.choice, this.choices, pool, this.useOtherDecks);
             if (problem == null) {
                 deck.captureError = "Could not read that deck.";
                 return;
@@ -291,7 +298,8 @@ final class SearchQueue {
         double[] w = new double[keys.size()];
         double[] caps = new double[keys.size()];
         for (int i = 0; i < keys.size(); i++) {
-            w[i] = weights.get(keys.get(i));
+            // Stats that are not numbers (an ability's level) are not scored.
+            w[i] = deck.problem.isNumeric(i) ? weights.get(keys.get(i)) : 0.0;
             caps[i] = AutoCap.capFor(weights.cap(keys.get(i)), this.autoCaps.get(keys.get(i)));
         }
         Scoring scoring = new Scoring(w, deck.problem.norms(), caps);
@@ -307,6 +315,11 @@ final class SearchQueue {
         deck.resourceMinimum = weights.aimForBounty && !this.statsOnly ? deck.problem.resourceMinimum() : 0;
         deck.currentMeetsTargets = meetsTargets(problem(deck), deck.problem.current());
         deck.currentScore = scoring.score(deck.viewEvaluator.totals(deck.problem.current()));
+    }
+
+    /** Cards offered to previews only (call before begin). */
+    void previewCards(List<VaultAdapter.Sourced> cards) {
+        this.previewCards = List.copyOf(cards);
     }
 
     /** Whether this deck gets a full search without being picked. */

@@ -77,6 +77,32 @@ A small gold square under the old Best button shows which type is
 previewed; click it, or the square again, to hide the preview. A preview is
 only a look: it moves nothing.
 
+Previews may use the cards in your deck too, since you would move them into
+the new one; they show "Found in: Your deck".
+
+Above the binder, about your deck (marked in blue):
+
+- **Stats**: the weights and caps every search uses, saved for both panels.
+  `-` / `+` change a weight (Shift for steps of 1); click a weight or cap to
+  type it (Enter saves, Esc cancels, an empty cap removes it). Automatic caps
+  show grey. **All** lists every stat a card can give; **Active** only the
+  weighted ones your deck or the selected layout has (the default once you
+  have set a weight). Stats that are not numbers, like an ability's level,
+  are left out, here and in scoring. The last column shows your deck now and
+  the selected layout. Changing a weight or cap lights **Re-run**: nothing
+  searches again until you press it.
+- **Best layouts**: your deck as it is, then up to three better layouts with
+  their gain and how many slots change. Click one to mark its moves on the
+  binder's own deck area: a blue outline on each slot that changes, with the
+  card going in shown small in its corner. **Apply** moves the cards for the
+  selected layout, after a second click to confirm. It only works for the
+  deck in the binder's slot, once its full search is done, with the mod on
+  the server; hover it to see why when it is greyed out.
+- **Status**: how much of the binder has been read, where cores came from,
+  how far the search has got, and what Apply did.
+
+An empty deck's text shows its sockets.
+
 Best searches your deck first, then a quick pass of every type, then each
 type in full; a square you click jumps the queue. It waits for the server's
 copy of the whole binder, then searches again when a different deck goes

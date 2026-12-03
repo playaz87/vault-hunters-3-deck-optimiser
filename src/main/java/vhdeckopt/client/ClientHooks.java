@@ -163,6 +163,10 @@ public final class ClientHooks {
 
     /** Called when the server answers an Apply request. */
     public static void applyResult(boolean applied, String text) {
+        if (overlay == null) {
+            BEST.applyResult(applied, text);
+            return;
+        }
         if (overlay != null) {
             overlay.applyResult(applied, text);
         }
@@ -210,6 +214,8 @@ public final class ClientHooks {
             overlay.render(pose, screen, event.getMouseX(), event.getMouseY());
             return;
         }
+        // The selected layout's moves, over Vault's own deck area (above its cards, below tooltips).
+        BEST.renderOver(pose, screen);
         int x = screen.getGuiLeft() + BUTTON_X;
         int y = screen.getGuiTop() + BUTTON_Y;
         boolean hover = overButton(screen, event.getMouseX(), event.getMouseY());
@@ -278,19 +284,31 @@ public final class ClientHooks {
 
     @SubscribeEvent
     public static void onMouseScroll(ScreenEvent.MouseScrollEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen == null) {
+            return;
+        }
+        if (overlay != null) {
             overlay.scroll(event.getScrollDelta(), event.getMouseX(), event.getMouseY());
+            event.setCanceled(true);
+        } else if (BEST.scroll(screen, event.getScrollDelta(), event.getMouseX(), event.getMouseY())) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent
     public static void onKeyPressed(ScreenEvent.KeyboardKeyPressedEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        if (binder(event.getScreen()) == null) {
+            return;
+        }
+        if (overlay != null) {
             // While a number is being typed, the overlay takes the keys (Escape cancels the edit).
             if (!overlay.keyPressed(event.getKeyCode()) && event.getKeyCode() == KEY_ESCAPE) {
                 closeOverlay();
             }
+            event.setCanceled(true);
+        } else if (BEST.keyPressed(event.getKeyCode())) {
+            // A weight or cap being typed in the stats list takes the keys; Escape cancels it, not the binder.
             event.setCanceled(true);
         }
     }
@@ -304,8 +322,13 @@ public final class ClientHooks {
 
     @SubscribeEvent
     public static void onCharTyped(ScreenEvent.KeyboardCharTypedEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        if (binder(event.getScreen()) == null) {
+            return;
+        }
+        if (overlay != null) {
             overlay.charTyped(event.getCodePoint());
+            event.setCanceled(true);
+        } else if (BEST.charTyped(event.getCodePoint())) {
             event.setCanceled(true);
         }
     }
