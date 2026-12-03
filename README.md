@@ -73,8 +73,10 @@ own type. Hover a square for details.
 Click a square to preview that type: its best layout appears beside the
 binder's deck area at the same size, gold-edged, with the deck's own text
 under it level with the binder's, and the type's name and gain below that.
-A small gold square under the old Best button shows which type is
-previewed; click it, or the square again, to hide the preview. A preview is
+A small square under the old Best button shows what the preview holds (gold
+for a deck type, blue for a layout of your deck); click it, or the square or
+layout again, to hide the preview. The preview's text scrolls with the mouse
+wheel, with a scroll bar like the binder's when it runs long. A preview is
 only a look: it moves nothing.
 
 Previews may use the cards in your deck too, since you would move them into
