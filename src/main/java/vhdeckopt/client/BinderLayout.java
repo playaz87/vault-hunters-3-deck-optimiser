@@ -55,10 +55,14 @@ final class BinderLayout {
     static final int MARKER_X = 228;
     static final int MARKER_Y = -15;
     static final int MARKER_SIZE = 22;
-    /** Your decks, under the binder's deck slot: Curio, then Inventory. */
+    /**
+     * Your decks, under the binder's deck slot and on down beside the inventory:
+     * the slot's deck, then Curio, then Inventory, each with a label under it.
+     */
     static final int DECKS_X = 228;
-    static final int CURIO_Y = 46;
-    static final int INVENTORY_Y = 80;
+    static final int SLOT_Y = 44;
+    static final int CURIO_Y = 78;
+    static final int INVENTORY_Y = 112;
     static final int DECK_SQUARE = 22;
     /** Vault's deck area and stats box, which a picked Curio or inventory deck is drawn over. */
     static final int COVER_TOP = VAULT_TOP;
