@@ -683,6 +683,23 @@ final class ActiveStrip {
                     font.draw(pose, "No layouts found for it.", x, y, GREY);
                     y += ROW;
                 }
+                if (box.selected > 0 && box.selected < box.views.size()) {
+                    // Previews use every card you have, your other decks' too: say how many the picked one takes.
+                    int activeIndex = this.owner.activeIndex();
+                    String yours = activeIndex >= 0 ? queue.deck(activeIndex).choice.label() : "";
+                    int fromDecks = box.problem.fromOtherDecks(box.views.get(box.selected).layout(), yours);
+                    y += 3;
+                    String text = fromDecks == 0 ? "#" + box.selected + ": none from your other decks"
+                        : "#" + box.selected + ": " + fromDecks + (fromDecks == 1 ? " card" : " cards") + " from your other decks";
+                    font.draw(pose, font.plainSubstrByWidth(text, w), x, y, fromDecks == 0 ? GREY : WHITE);
+                    if (inside(mouseX, mouseY, x, y - 1, w, ROW)) {
+                        this.tooltip = wrap(font, "Previews use every card you have, including those in your other decks"
+                            + " (the binder slot's, your Curio, your inventory's). Your Active deck only uses them with the"
+                            + " two-card switch on (bottom left), and Apply can't take cards out of a deck: move them into"
+                            + " the binder first.", 220);
+                    }
+                    y += ROW;
+                }
                 if (box.error != null) {
                     font.draw(pose, font.plainSubstrByWidth(box.error, w), x, bottom - 36, RED);
                 }
