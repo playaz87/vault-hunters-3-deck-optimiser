@@ -79,14 +79,17 @@ or the square or layout again, to hide the preview. The preview's text scrolls w
 wheel, with a scroll bar like the binder's when it runs long. A preview is
 only a look: it moves nothing.
 
-**Your decks**: under the binder's deck slot, a square for the deck in your
-Curio slot and one for the decks in your inventory (with a count; a list to
-pick from when there are two or more). Everything above works on your
-**Active** deck: the binder slot's deck (cyan) unless you pick your Curio deck
-(magenta) or an inventory deck (lime). A picked deck is drawn over the
-binder's deck area and stats box, replacing that view, and the line under
-the stats box names the Active deck in its colour; click it, or the picked
-square again, to go back to the binder slot's deck. While the mouse is over
+**Your decks**: a column under the binder's deck slot with a square for the
+deck in the slot (cyan), the deck in your Curio slot (magenta) and the decks
+in your inventory (lime, with a count; a list to pick from when there are two
+or more). Everything above works on your **Active** deck. Click a square to
+make that deck Active; click the Active one again to go back to the slot's
+deck. With two or more inventory decks, clicking the Inventory square while
+one of them is Active goes back to the slot's deck, and the next click opens
+the list. The binder's own slot stays for putting decks in and taking them
+out. A picked Curio or inventory deck is drawn over the binder's deck area
+and stats box, replacing that view, and the line under the stats box names
+the Active deck in its colour (click it to go back to the slot's deck too). While the mouse is over
 the picked deck the binder underneath shows no tooltips and takes no clicks.
 Gains, layouts, the Now column and layout previews all follow the Active
 deck and its colour. Apply for Curio and inventory decks comes next; for now

@@ -732,27 +732,32 @@ final class BestPanel {
     }
 
     /**
-     * Beside the binder: an outline on its deck slot when that deck is Active,
-     * and under the slot Your decks, the Curio slot's deck and those in your
-     * inventory (a count, and a list when there are 2 or more). Clicking one
-     * makes it Active (its colour: magenta, lime); clicking it again goes back
-     * to the binder slot's deck. Under Vault's stats box, the Active deck's
-     * label in its colour.
+     * Your decks, in a column under the binder's deck slot: the slot's deck
+     * (cyan), your Curio deck (magenta) and those in your inventory (lime, with
+     * a count, and a list when there are 2 or more). Clicking one makes it
+     * Active; clicking the Active one again goes back to the binder slot's
+     * deck. Vault's own slot stays for putting decks in and taking them out.
+     * Under Vault's stats box, the Active deck's label in its colour.
      */
     private void drawYourDecks(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
         int left = screen.getGuiLeft();
         int top = screen.getGuiTop();
-        if (this.placement.equals("SLOT")) {
-            // Around Vault's deck slot (221 to 251 across, 13 to 39 down), outside it.
-            int sx = left + 220;
-            int sy = top + 12;
-            GuiComponent.fill(pose, sx, sy, sx + 32, sy + 1, BinderLayout.CYAN);
-            GuiComponent.fill(pose, sx, sy + 27, sx + 32, sy + 28, BinderLayout.CYAN);
-            GuiComponent.fill(pose, sx, sy, sx + 1, sy + 28, BinderLayout.CYAN);
-            GuiComponent.fill(pose, sx + 31, sy, sx + 32, sy + 28, BinderLayout.CYAN);
-        }
         int x = left + BinderLayout.DECKS_X;
         int s = BinderLayout.DECK_SQUARE;
+        // The binder slot's deck (a copy of what is in Vault's slot, which stays for putting decks in and out).
+        int sy = top + BinderLayout.SLOT_Y;
+        ItemStack inSlot = VaultAdapter.binderDeck(this.menu);
+        boolean slotActive = this.placement.equals("SLOT");
+        this.deckSquare(pose, x, sy, inSlot, slotActive ? BinderLayout.CYAN : inside(mouseX, mouseY, x, sy, s, s) ? 0xFF9A9AA8 : 0xFF55566A);
+        this.small(pose, font, "Slot", x + s / 2.0F, sy + s + 1, slotActive ? BinderLayout.CYAN & 0xFFFFFF : GREY);
+        if (!inSlot.isEmpty() && !slotActive) {
+            this.regions.add(new Region(x, sy, s, s, () -> this.pickActive("slot")));
+        }
+        if (inside(mouseX, mouseY, x, sy, s, s)) {
+            this.tooltip = inSlot.isEmpty() ? List.of(new TextComponent("Binder slot"), new TextComponent("§7No deck in the binder's slot."))
+                : List.of(new TextComponent("In binder: " + inSlot.getHoverName().getString()),
+                    new TextComponent(slotActive ? "§7Your Active deck." : "§7Click to work on this deck."));
+        }
         // Curio.
         int cy = top + BinderLayout.CURIO_Y;
         boolean curioActive = this.placement.equals("CURIO");
@@ -767,7 +772,8 @@ final class BestPanel {
                 : List.of(new TextComponent(this.curioDeck.label().replace("Equipped: ", "Curio: ")),
                     new TextComponent(curioActive ? "§7Click to go back to the binder slot's deck." : "§7Click to work on this deck."));
         }
-        // Inventory.
+        // Inventory: one deck toggles like Curio; with two or more, a click opens the list, or, when one
+        // of them is Active, goes back to the binder slot's deck (the next click opens the list).
         int iy = top + BinderLayout.INVENTORY_Y;
         boolean inventoryActive = this.placement.equals("INVENTORY");
         int count = this.inventoryDecks.size();
@@ -790,14 +796,20 @@ final class BestPanel {
             this.regions.add(new Region(x, iy, s, s, () -> this.pickActive("inv:0")));
         } else if (count > 1) {
             this.regions.add(new Region(x, iy, s, s, () -> {
-                OptimizerOverlay.click();
-                this.listOpen = !this.listOpen;
+                if (this.placement.equals("INVENTORY")) {
+                    this.pickActive(this.activeKey);
+                } else {
+                    OptimizerOverlay.click();
+                    this.listOpen = !this.listOpen;
+                }
             }));
         }
         if (inside(mouseX, mouseY, x, iy, s, s) && !this.listOpen) {
             this.tooltip = count == 0 ? List.of(new TextComponent("Inventory"), new TextComponent("§7No decks in your inventory."))
                 : count == 1 ? List.of(new TextComponent(this.inventoryDecks.get(0).label()),
                     new TextComponent(inventoryActive ? "§7Click to go back to the binder slot's deck." : "§7Click to work on this deck."))
+                : inventoryActive ? List.of(new TextComponent(this.activeLabel()),
+                    new TextComponent("§7Click to go back to the binder slot's deck,"), new TextComponent("§7then again to pick another."))
                 : List.of(new TextComponent(count + " decks in your inventory"), new TextComponent("§7Click to pick one."));
         }
 
