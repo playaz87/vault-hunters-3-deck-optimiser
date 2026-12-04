@@ -142,6 +142,8 @@ public final class ClientHooks {
         if (changed && overlay != null) {
             // Read everything again, with the core trials these cores make.
             overlay.start(screen.getMenu());
+        } else if (changed) {
+            BEST.coresArrived();
         }
     }
 
@@ -214,28 +216,40 @@ public final class ClientHooks {
             overlay.render(pose, screen, event.getMouseX(), event.getMouseY());
             return;
         }
-        int x = screen.getGuiLeft() + BUTTON_X;
-        int y = screen.getGuiTop() + BUTTON_Y;
+        // The old panel's button: "All decks (dev)" in the JEI row once the binder is slid into the
+        // corner, else the old "Best" button beside the deck slot.
+        int[] button = buttonRect(screen);
+        int x = button[0];
+        int y = button[1];
         boolean hover = overButton(screen, event.getMouseX(), event.getMouseY());
-        GuiComponent.fill(pose, x, y, x + BUTTON_W, y + BUTTON_H, 0xFF000000);
-        GuiComponent.fill(pose, x + 1, y + 1, x + BUTTON_W - 1, y + BUTTON_H - 1, hover ? 0xFF7C6FB0 : 0xFF4A4A58);
+        boolean placed = BinderLayout.isPlaced(screen);
+        GuiComponent.fill(pose, x, y, x + button[2], y + button[3], placed ? 0xFF55566A : 0xFF000000);
+        GuiComponent.fill(pose, x + 1, y + 1, x + button[2] - 1, y + button[3] - 1,
+            hover ? (placed ? 0xFF4A4E60 : 0xFF7C6FB0) : (placed ? 0xFF2B2B33 : 0xFF4A4A58));
         Minecraft mc = Minecraft.getInstance();
-        String label = "Best";
-        mc.font.draw(pose, label, x + (BUTTON_W - mc.font.width(label)) / 2.0F, y + 3, 0xFFFFFF);
+        String label = placed ? "All decks (dev)" : "Best";
+        mc.font.draw(pose, label, x + (button[2] - mc.font.width(label)) / 2.0F, y + (button[3] - 8) / 2.0F, placed ? 0x9A9AA2 : 0xFFFFFF);
         if (hover) {
             List<Component> lines = List.of(
                 new TextComponent("The old optimizer panel"),
-                new TextComponent("§7Kept while the new one is built."));
+                new TextComponent("§7Kept for comparing numbers. Escape comes back here."));
             screen.renderComponentTooltip(pose, lines, event.getMouseX(), event.getMouseY());
-        } else if (BinderLayout.isPlaced(screen)) {
+        } else if (placed) {
             BEST.renderTooltip(pose, screen, event.getMouseX(), event.getMouseY());
         }
     }
 
+    /** Where the old panel's button is: {x, y, width, height}. */
+    private static int[] buttonRect(AbstractContainerScreen<?> screen) {
+        if (BinderLayout.isPlaced(screen)) {
+            return new int[]{BinderLayout.devX(screen), BinderLayout.devY(screen), BinderLayout.DEV_W, BinderLayout.DEV_H};
+        }
+        return new int[]{screen.getGuiLeft() + BUTTON_X, screen.getGuiTop() + BUTTON_Y, BUTTON_W, BUTTON_H};
+    }
+
     private static boolean overButton(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
-        int x = screen.getGuiLeft() + BUTTON_X;
-        int y = screen.getGuiTop() + BUTTON_Y;
-        return mouseX >= x && mouseX < x + BUTTON_W && mouseY >= y && mouseY < y + BUTTON_H;
+        int[] button = buttonRect(screen);
+        return mouseX >= button[0] && mouseX < button[0] + button[2] && mouseY >= button[1] && mouseY < button[1] + button[3];
     }
 
     @SubscribeEvent

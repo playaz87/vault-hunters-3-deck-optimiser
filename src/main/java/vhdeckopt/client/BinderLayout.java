@@ -29,7 +29,7 @@ import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
  * - deck area: up to 176 wide, ending at 49 across and 114 down, growing up and left
  * - the binder's deck slot: 221 to 251 across
  *
- * Our own Best button sits at 227 to 255 across, so the group ends there.
+ * Our preview marker sits at 228 to 250 across, so the group ends at 255.
  */
 final class BinderLayout {
     /** Vault's extent, from the corner point. */
@@ -50,13 +50,18 @@ final class BinderLayout {
     static final int NAME_H = 14;
     static final int GROUP_BOTTOM = NAME_TOP + NAME_H;
 
-    /** The preview marker, under our Best button beside the binder's deck slot. */
+    /** The preview marker, beside the binder's deck slot (where the old panel's button was). */
     static final int MARKER_X = 228;
-    static final int MARKER_Y = 58;
+    static final int MARKER_Y = 42;
     static final int MARKER_SIZE = 22;
 
     /** The bottom row, kept clear: JEI's buttons sit in its corners. */
     static final int JEI_ROW = 28;
+    /** Room left clear at each end of that row for JEI's button. */
+    static final int JEI_CLEAR = 30;
+    /** The old panel's button ("All decks (dev)"), at the right end of that row. */
+    static final int DEV_W = 90;
+    static final int DEV_H = 18;
     static final int MARGIN = 4;
 
     static final int GOLD = 0xFFF5C23C;
@@ -172,6 +177,14 @@ final class BinderLayout {
         out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, GOLD, false));
         out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, "Active deck's label: to come", null, CYAN, true));
         return out;
+    }
+
+    static int devX(AbstractContainerScreen<?> screen) {
+        return screen.width - JEI_CLEAR - DEV_W;
+    }
+
+    static int devY(AbstractContainerScreen<?> screen) {
+        return screen.height - JEI_ROW + 5;
     }
 
     /** The right edge of the Best column. */

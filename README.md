@@ -73,11 +73,25 @@ own type. Hover a square for details.
 Click a square to preview that type: its best layout appears beside the
 binder's deck area at the same size, gold-edged, with the deck's own text
 under it level with the binder's, and the type's name and gain below that.
-A small square under the old Best button shows what the preview holds (gold
-for a deck type, blue for a layout of your deck); click it, or the square or
-layout again, to hide the preview. The preview's text scrolls with the mouse
+A small square beside the binder's deck slot shows what the preview holds
+(gold for a deck type or a core, blue for a layout of your deck); click it,
+or the square or layout again, to hide the preview. The preview's text scrolls with the mouse
 wheel, with a scroll bar like the binder's when it runs long. A preview is
 only a look: it moves nothing.
+
+Under the deck types, **Cores** has a square for each stat core you carry or
+keep in the chest by the binder (not Bounty or the other resource cores),
+one of each kind, keeping the better roll by the game's own test, and only
+cores your deck can take (a free socket, or better than the matching core it
+has). Each shows the gain of your deck with that core socketed, in its best
+layout. Click one to preview it, in gold like a deck type: a look only,
+never applied. A core that picks its slots at random when socketed says so.
+
+At the bottom, between JEI's two corner buttons: **Cards from my other
+decks** (off by default) lets your deck's own layouts use cards from your
+other decks; Apply is greyed out for layouts that need them, since it cannot
+take cards out of another deck. Changing it lights Re-run. **All decks
+(dev)** opens the old panel below, for comparing numbers; Escape comes back.
 
 Previews use every card you have: the whole binder, your inventory and the
 cards in all your decks (the binder's slot, your Curio slot, those in your
@@ -118,12 +132,13 @@ Best searches your deck first, then a quick pass of every type, then each
 type in full; a square you click jumps the queue. It waits for the server's
 copy of the whole binder, then searches again when a different deck goes
 into the slot or the binder's cards change. It uses the weights and caps
-saved by the old panel, and searches weighted stats only: required cards and
+shared with the old panel, and searches weighted stats only: required cards and
 the Bounty target are left out (they belong to a later resource mode).
 
 ### The old panel
 
-Until the new panel is finished, **Best** opens the old one. The panel shows:
+**All decks (dev)** opens it (on a screen too small for the layout above, the
+**Best** button beside the binder's deck slot does). The panel shows:
 
 - **Buttons** along the top: **Re-run** (search again with changed settings),
   **Deck stats** / **Weights** (switch the right-hand side), **All decks**
