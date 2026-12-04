@@ -6,6 +6,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import iskallia.vault.container.CardBinderContainer;
 import iskallia.vault.container.inventory.CardDeckContainer;
+import iskallia.vault.core.vault.VaultUtils;
+import iskallia.vault.integration.IntegrationCurios;
 import iskallia.vault.core.card.Card;
 import iskallia.vault.core.card.CardDeck;
 import iskallia.vault.core.card.CardEntry;
@@ -256,9 +258,11 @@ public final class VaultAdapter {
      *               socketed, so the real result can differ from the trial
      * @param type   the deck type's id in decks.json ("starter", "merchant"), or "" if unknown
      * @param icon   the deck item to draw for it: the deck itself, or its type's deck for a preview
+     * @param where  where the deck is, for Apply: WHERE_BINDER, WHERE_CURIO, its inventory slot (0 up),
+     *               or WHERE_NOWHERE for previews and core trials
      */
     public record DeckChoice(String label, ItemStack stack, String[] layout, boolean inBinder,
-                             ItemStack source, String core, boolean coreRollsSlots, String type, ItemStack icon) {
+                             ItemStack source, String core, boolean coreRollsSlots, String type, ItemStack icon, int where) {
         public boolean isPreview() {
             return this.layout != null;
         }
@@ -268,6 +272,12 @@ public final class VaultAdapter {
             return this.core != null;
         }
     }
+
+    /** Where a deck is, for Apply: the binder's deck slot, the Curio slot, or (0 and up) an inventory slot. */
+    public static final int WHERE_BINDER = -1;
+    public static final int WHERE_CURIO = -2;
+    /** Not a deck you have: a preview or a core trial. */
+    public static final int WHERE_NOWHERE = Integer.MIN_VALUE;
 
     /** The deck in the binder's deck slot, or ItemStack.EMPTY. */
     public static ItemStack binderDeck(AbstractContainerMenu menu) {
@@ -296,18 +306,19 @@ public final class VaultAdapter {
         List<DeckChoice> real = new ArrayList<>();
         for (Slot slot : menu.slots) {
             if (slot instanceof CardBinderContainer.CardDeckInputSlot && isDeck(slot.getItem())) {
-                real.add(real("In binder", slot.getItem(), true));
+                real.add(real("In binder", slot.getItem(), true, WHERE_BINDER));
             }
         }
         List<ItemStack> cores = new ArrayList<>();
         if (player != null) {
             ItemStack equipped = equippedDeck(player);
             if (isDeck(equipped)) {
-                real.add(real("Equipped", equipped, false));
+                real.add(real("Equipped", equipped, false, WHERE_CURIO));
             }
-            for (ItemStack stack : player.getInventory().items) {
-                if (isDeck(stack)) {
-                    real.add(real("Inventory", stack, false));
+            List<ItemStack> items = player.getInventory().items;
+            for (int i = 0; i < items.size(); i++) {
+                if (isDeck(items.get(i))) {
+                    real.add(real("Inventory", items.get(i), false, i));
                 }
             }
             cores = cores(player.getInventory().items);
@@ -341,10 +352,10 @@ public final class VaultAdapter {
             && CardDeckItem.getCardDeck(stack).map(deck -> !deck.getSlots().isEmpty()).orElse(false);
     }
 
-    private static DeckChoice real(String where, ItemStack stack, boolean inBinder) {
+    private static DeckChoice real(String where, ItemStack stack, boolean inBinder, int slot) {
         ItemStack copy = stack.copy();
         return new DeckChoice(where + ": " + stack.getHoverName().getString(), copy, null, inBinder, copy, null, false,
-            deckType(stack), copy);
+            deckType(stack), copy, slot);
     }
 
     /** A core tried in a deck: the trial deck, the core itself, and whether it came from the chest. */
@@ -444,7 +455,7 @@ public final class VaultAdapter {
             CardDeckItem.setCardDeck(copy, cards);
             String name = core.getHoverName().getString();
             return new DeckChoice(deck.label() + " + " + name + (fromChest ? " (chest)" : ""), copy, null, false, deck.source(), name,
-                modifier instanceof ISlotModifier, deck.type(), deck.icon());
+                modifier instanceof ISlotModifier, deck.type(), deck.icon(), WHERE_NOWHERE);
         } catch (RuntimeException e) {
             return null;
         }
@@ -489,7 +500,7 @@ public final class VaultAdapter {
                     if (slots > 0) {
                         String variant = layouts.size() > 1 ? " #" + number : "";
                         out.add(new DeckChoice("Preview: " + name + variant + " (" + slots + " slots, empty)", ItemStack.EMPTY, lines, false,
-                            ItemStack.EMPTY, null, false, type.getKey(), deckType.icon()));
+                            ItemStack.EMPTY, null, false, type.getKey(), deckType.icon(), WHERE_NOWHERE));
                     }
                 }
             }
@@ -775,21 +786,46 @@ public final class VaultAdapter {
     }
 
     /**
-     * SERVER SIDE. Rearranges the deck in the binder the player has open so it
-     * matches the wanted layout, taking cards from the deck itself, the binder's
-     * storage and the player's inventory, and putting removed cards into the
-     * binder. Everything is checked before anything is moved: either the whole
+     * SERVER SIDE. Rearranges one of the player's decks so it matches the
+     * wanted layout, while the player has a binder open: the deck in the
+     * binder's slot (where is WHERE_BINDER), the Curio deck (WHERE_CURIO) or
+     * the deck in an inventory slot (0 and up). Cards come from the deck
+     * itself, the binder's storage and the player's inventory; removed cards
+     * go into the binder. A Curio or inventory deck must still hold exactly
+     * the cards the client saw (expected), so a deck moved or changed in the
+     * meantime is refused; it is changed in place, as Vault's own deck screen
+     * does. Everything is checked before anything is moved: either the whole
      * layout is applied or nothing changes. Returns null on success, or the
      * reason it was refused.
      */
-    public static String apply(ServerPlayer player, int containerId, List<Wanted> wanted) {
+    public static String apply(ServerPlayer player, int containerId, int where, List<Wanted> expected, List<Wanted> wanted) {
         if (!(player.containerMenu instanceof CardBinderContainer menu) || menu.containerId != containerId || !menu.stillValid(player)) {
             return "The binder is no longer open.";
         }
-        CardDeckContainer deckSlots = menu.getDeckContainer();
         Container storage = binderStorage(menu);
-        if (deckSlots == null || storage == null) {
-            return "There is no deck in the binder's deck slot.";
+        CardDeckContainer deckSlots;
+        if (where == WHERE_BINDER) {
+            deckSlots = menu.getDeckContainer();
+            if (deckSlots == null || storage == null) {
+                return "There is no deck in the binder's deck slot.";
+            }
+        } else {
+            if (storage == null) {
+                return "The binder is no longer open.";
+            }
+            if (VaultUtils.isVaultLevel(player.getLevel())) {
+                return "Decks cannot be changed inside a vault.";
+            }
+            ItemStack deckStack = where == WHERE_CURIO ? curioDeckStack(player)
+                : where >= 0 && where < player.getInventory().items.size() ? player.getInventory().items.get(where) : ItemStack.EMPTY;
+            if (!isDeck(deckStack)) {
+                return where == WHERE_CURIO ? "There is no deck in your Curio slot any more."
+                    : "That deck is no longer in that inventory slot. Press Best again and retry.";
+            }
+            deckSlots = new CardDeckContainer(deckStack);
+            if (!holds(deckSlots, expected)) {
+                return "That deck has changed since it was read. Press Best again and retry.";
+            }
         }
 
         // ---- Plan. Nothing is modified in this part. ----
@@ -936,6 +972,29 @@ public final class VaultAdapter {
             refreshBinder(menu);
         }
         return null;
+    }
+
+    /** The deck in the Curio deck slot, live (not a copy), the way Vault's own deck screen finds it. */
+    private static ItemStack curioDeckStack(Player player) {
+        try {
+            ItemStack stack = IntegrationCurios.getCurioItemStack(player, "deck", 0);
+            return stack == null ? ItemStack.EMPTY : stack;
+        } catch (Throwable t) {
+            return ItemStack.EMPTY;
+        }
+    }
+
+    /** Whether the deck holds exactly these cards, slot for slot (and has no other slots). */
+    private static boolean holds(CardDeckContainer deckSlots, List<Wanted> expected) {
+        Map<Integer, CardPos> mapping = deckSlots.getSlotMapping();
+        Set<Integer> seen = new HashSet<>();
+        for (Wanted slot : expected) {
+            int index = slot.x() + slot.y() * 9;
+            if (!mapping.containsKey(index) || !seen.add(index) || !Objects.equals(cardKey(deckSlots.getItem(index)), slot.card())) {
+                return false;
+            }
+        }
+        return seen.size() == mapping.size();
     }
 
     /** Makes the binder re-pack its storage and resend the page to the player, as it does after a click. */
@@ -1171,9 +1230,19 @@ public final class VaultAdapter {
             return this.current;
         }
 
-        /** True when this deck sits in the binder's deck slot, the only place the server can rearrange. */
+        /** True when this deck sits in the binder's deck slot. */
         public boolean inBinder() {
             return this.choice.inBinder();
+        }
+
+        /** Where the deck is, for Apply (see DeckChoice.where). */
+        public int where() {
+            return this.choice.where();
+        }
+
+        /** Whether Apply can rearrange this deck: one you have, in the binder's slot, your Curio or your inventory. */
+        public boolean canApply() {
+            return this.choice.where() != WHERE_NOWHERE;
         }
 
         /** A layout in the form the server needs: each slot's position and card identity. */

@@ -92,9 +92,9 @@ and stats box, replacing that view, and the line under the stats box names
 the Active deck in its colour (click it to go back to the slot's deck too). While the mouse is over
 the picked deck the binder underneath shows no tooltips and takes no clicks.
 Gains, layouts, the Now column and layout previews all follow the Active
-deck and its colour. Apply for Curio and inventory decks comes next; for now
-it only rearranges the deck in the binder's slot. Each time the binder opens,
-it starts on the slot's deck.
+deck and its colour, and so does Apply: it rearranges whichever deck is
+Active, in the binder's slot, your Curio slot or your inventory. Each time the
+binder opens, it starts on the slot's deck.
 
 Under the deck types, **Cores** has a square for each stat core you carry or
 keep in the chest by the binder (not Bounty or the other resource cores),
@@ -137,10 +137,10 @@ Above the binder, about your deck (marked in blue):
   outlined, its text level with the binder's, and its gain and moves below.
   Click it again to hide it. The binder's own deck area is never drawn on: it
   always shows the deck as it is. **Apply** moves the cards for the layout
-  you picked (#1 if none), after a second click to confirm. It only works
-  for the deck in the binder's slot, once its full search is done, with the
-  mod on the server, and not while a deck type is in the preview; hover it
-  to see why when it is greyed out.
+  you picked (#1 if none), after a second click to confirm. It works on the
+  Active deck (binder slot, Curio or inventory) once its full search is done,
+  with the mod on the server, and not while a deck type is in the preview;
+  hover it to see why when it is greyed out.
 
   The small square at the box's top right switches it to the **gold
   preview deck** (a deck type or core picked in Best) and back. Picking a
@@ -307,17 +307,20 @@ so the real deck may differ.
 
 Needs the mod on the server too; otherwise **Apply** is greyed out.
 
-Select a suggestion for the deck in the binder's deck slot and click
-**Apply #n**, then click again to confirm. The server then:
+Select a suggestion for the Active deck (the binder slot's, your Curio deck or
+one in your inventory) and click **Apply #n**, then click again to confirm.
+The server then:
 
-1. Checks the binder is still open, the deck has the same shape, every card in
+1. Checks the binder is still open, the deck has the same shape (a Curio or
+   inventory deck: is still there, holding exactly the cards that were read,
+   and you are not in a vault, where Vault does not let decks be changed), every card in
    the layout still exists (in the deck, the binder's storage or your
    inventory), each card fits its slot, and the binder has room for the cards
    coming out. If any check fails it changes nothing and says why.
 2. Moves everything in one go. Cards leaving the deck go into the binder.
 
-It cannot rearrange an equipped deck or one in your inventory, and it cannot
-take cards out of your other decks; put the deck in the binder's slot first.
+A Curio or inventory deck is changed where it is, the same way Vault's own
+deck screen changes it. Apply cannot take cards out of your other decks.
 It never puts cores into sockets, so a core trial cannot be applied.
 After applying, the panel reads everything again: with the server sending the
 binder, at once; otherwise flip through the binder's pages again before the

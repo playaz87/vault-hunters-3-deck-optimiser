@@ -500,7 +500,8 @@ final class ActiveStrip {
         this.applying = true;
         this.notice = "Asking the server to move the cards...";
         this.noticeGood = true;
-        Network.CHANNEL.sendToServer(new Network.Apply(this.owner.menu().containerId, this.problem.wanted(view.layout())));
+        Network.CHANNEL.sendToServer(new Network.Apply(this.owner.menu().containerId, this.problem.where(),
+            this.problem.wanted(this.problem.current()), this.problem.wanted(view.layout())));
     }
 
     void applyResult(boolean applied, String text) {
@@ -806,8 +807,8 @@ final class ActiveStrip {
             why = "A deck type or a core is in the preview: Apply only rearranges your deck as it is. Hide the preview first.";
         } else if (deck.full == null) {
             why = "Wait for the search to finish.";
-        } else if (!this.problem.inBinder()) {
-            why = "Apply for your Curio and inventory decks is coming next (it needs the server). For now, put the deck in the binder's slot.";
+        } else if (!this.problem.canApply()) {
+            why = "Apply only rearranges a deck you have: in the binder's slot, your Curio or your inventory.";
         } else if (this.problem.borrowedNeeded(target.layout()) > 0) {
             why = "This layout uses cards from your other decks: move them into the binder first.";
         } else if (!this.serverHasMod()) {

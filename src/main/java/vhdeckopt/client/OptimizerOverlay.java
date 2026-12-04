@@ -224,7 +224,7 @@ final class OptimizerOverlay {
         this.applying = true;
         this.notice = "Asking the server to move the cards...";
         this.noticeGood = true;
-        Network.CHANNEL.sendToServer(new Network.Apply(this.menu.containerId, this.problem.wanted(view.layout)));
+        Network.CHANNEL.sendToServer(new Network.Apply(this.menu.containerId, VaultAdapter.WHERE_BINDER, List.of(), this.problem.wanted(view.layout)));
     }
 
     void applyResult(boolean applied, String text) {

@@ -202,32 +202,48 @@ public final class Network {
         }
     }
 
-    /** Client to server: make the deck in this open binder match this layout. */
-    public record Apply(int containerId, List<VaultAdapter.Wanted> layout) {
+    /**
+     * Client to server: with this binder open, make one of my decks match this
+     * layout. where: the binder's slot, the Curio slot or an inventory slot (see
+     * VaultAdapter.WHERE_BINDER); expected: the deck's cards as the client saw them.
+     */
+    public record Apply(int containerId, int where, List<VaultAdapter.Wanted> expected, List<VaultAdapter.Wanted> layout) {
         void write(FriendlyByteBuf buffer) {
             buffer.writeVarInt(this.containerId);
-            buffer.writeVarInt(this.layout.size());
-            for (VaultAdapter.Wanted slot : this.layout) {
+            buffer.writeVarInt(this.where);
+            writeSlots(buffer, this.expected);
+            writeSlots(buffer, this.layout);
+        }
+
+        private static void writeSlots(FriendlyByteBuf buffer, List<VaultAdapter.Wanted> slots) {
+            buffer.writeVarInt(slots.size());
+            for (VaultAdapter.Wanted slot : slots) {
                 buffer.writeVarInt(slot.x());
                 buffer.writeVarInt(slot.y());
                 buffer.writeNbt(slot.card());
             }
         }
 
-        static Apply read(FriendlyByteBuf buffer) {
-            int containerId = buffer.readVarInt();
+        private static List<VaultAdapter.Wanted> readSlots(FriendlyByteBuf buffer) {
             int size = buffer.readVarInt();
             if (size < 0 || size > MAX_SLOTS) {
                 throw new IllegalArgumentException("Bad layout size " + size);
             }
-            List<VaultAdapter.Wanted> layout = new ArrayList<>();
+            List<VaultAdapter.Wanted> slots = new ArrayList<>();
             for (int i = 0; i < size; i++) {
                 int x = buffer.readVarInt();
                 int y = buffer.readVarInt();
                 CompoundTag card = buffer.readNbt();
-                layout.add(new VaultAdapter.Wanted(x, y, card));
+                slots.add(new VaultAdapter.Wanted(x, y, card));
             }
-            return new Apply(containerId, layout);
+            return slots;
+        }
+
+        static Apply read(FriendlyByteBuf buffer) {
+            int containerId = buffer.readVarInt();
+            int where = buffer.readVarInt();
+            List<VaultAdapter.Wanted> expected = readSlots(buffer);
+            return new Apply(containerId, where, expected, readSlots(buffer));
         }
 
         void handle(Supplier<NetworkEvent.Context> context) {
@@ -238,7 +254,7 @@ public final class Network {
                 }
                 String refused;
                 try {
-                    refused = VaultAdapter.apply(player, this.containerId, this.layout);
+                    refused = VaultAdapter.apply(player, this.containerId, this.where, this.expected, this.layout);
                 } catch (RuntimeException e) {
                     LOGGER.error("Applying a deck layout for {} failed", player.getGameProfile().getName(), e);
                     refused = "Server error: " + e;
