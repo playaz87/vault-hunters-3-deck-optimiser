@@ -711,6 +711,9 @@ final class ActiveStrip {
         lines.add(new TextComponent("§7" + (cache.whole() ? "Read the whole binder: " + cache.size() + " cards."
             : ClientHooks.serverSendsBinder() ? "Reading the binder: " + cache.size() + " cards so far."
             : "Binder pages seen: " + cache.pagesSeen() + "/" + VaultAdapter.binderPages(this.owner.menu()) + ". Flip pages to read the rest.")));
+        if (this.owner.decksRead() != null) {
+            lines.add(new TextComponent("§7" + this.owner.decksRead()));
+        }
         String where = ClientHooks.chestWhere(this.owner.menu());
         if (where != null && !where.isEmpty()) {
             lines.add(new TextComponent("§7Cores from " + where + "."));

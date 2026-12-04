@@ -79,8 +79,12 @@ layout again, to hide the preview. The preview's text scrolls with the mouse
 wheel, with a scroll bar like the binder's when it runs long. A preview is
 only a look: it moves nothing.
 
-Previews may use the cards in your deck too, since you would move them into
-the new one; they show "Found in: Your deck".
+Previews use every card you have: the whole binder, your inventory and the
+cards in all your decks (the binder's slot, your Curio slot, those in your
+inventory), whichever slot each deck is in. A card's tooltip says where it
+was found. Your own deck's layouts keep to the binder, your inventory and
+its own cards, since Apply cannot take cards out of another deck (see
+"Cards from my other decks" in the old panel).
 
 Above the binder, about your deck (marked in blue):
 
@@ -104,8 +108,9 @@ Above the binder, about your deck (marked in blue):
   for the deck in the binder's slot, once its full search is done, with the
   mod on the server, and not while a deck type is in the preview; hover it
   to see why when it is greyed out.
-- **Status**: how much of the binder has been read, where cores came from,
-  how far the search has got, and what Apply did.
+- **Status**: how much of the binder has been read, how many cards were read
+  from your decks, where cores came from, how far the search has got, and
+  what Apply did.
 
 An empty deck's text shows its sockets.
 
