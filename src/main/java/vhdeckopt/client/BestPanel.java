@@ -794,7 +794,7 @@ final class BestPanel {
                 this.listOpen = !this.listOpen;
             }));
         }
-        if (inside(mouseX, mouseY, x, iy, s, s)) {
+        if (inside(mouseX, mouseY, x, iy, s, s) && !this.listOpen) {
             this.tooltip = count == 0 ? List.of(new TextComponent("Inventory"), new TextComponent("§7No decks in your inventory."))
                 : count == 1 ? List.of(new TextComponent(this.inventoryDecks.get(0).label()),
                     new TextComponent(inventoryActive ? "§7Click to go back to the binder slot's deck." : "§7Click to work on this deck."))
@@ -841,9 +841,12 @@ final class BestPanel {
             int right = screen.getGuiLeft() + BinderLayout.STATS_RIGHT;
             int top = screen.getGuiTop() + BinderLayout.COVER_TOP;
             int deckBottom = screen.getGuiTop() + BinderLayout.DECK_BOTTOM;
+            // Vault's cards sit at z 200 (their count text at 300) and tooltips at 400. With the depth test
+            // on (it is off until something turns it on, like a tooltip) and ours at 310, ours covers
+            // Vault's cards every frame and still goes under any tooltip.
+            RenderSystem.enableDepthTest();
             pose.pushPose();
-            // Above Vault's cards (about z 100-150), below tooltips (z 400).
-            pose.translate(0.0, 0.0, 200.0);
+            pose.translate(0.0, 0.0, 310.0);
             GuiComponent.fill(pose, left, top, right, deckBottom + 1, 0xF0101018);
             if (!deck.captured()) {
                 font.draw(pose, deck.captureError != null ? deck.captureError : "Reading the deck...", left + 4, deckBottom - 12, GREY);
@@ -858,14 +861,16 @@ final class BestPanel {
                     }
                 }
                 this.drawDeck(pose, font, screen, deck.problem, deck.problem.current(), null, this.activeColour(), this.coverText, mouseX, mouseY,
-                    left, right, this.coverScroll, 200.0F);
+                    left, right, this.coverScroll, 220.0F);
             }
             pose.popPose();
         }
         if (this.listOpen && this.inventoryDecks.size() > 1) {
             int[] list = this.listRect(screen);
+            // Over the binder's cards, like the picked deck: depth test on, above their z 200-300.
+            RenderSystem.enableDepthTest();
             pose.pushPose();
-            pose.translate(0.0, 0.0, 300.0);
+            pose.translate(0.0, 0.0, 320.0);
             GuiComponent.fill(pose, list[0], list[1], list[0] + list[2], list[1] + list[3], BinderLayout.LIME);
             GuiComponent.fill(pose, list[0] + 1, list[1] + 1, list[0] + list[2] - 1, list[1] + list[3] - 1, 0xFF1C1D23);
             pose.popPose();
@@ -875,14 +880,14 @@ final class BestPanel {
                 boolean picked = this.placement.equals("INVENTORY") && this.activeKey.equals("inv:" + i);
                 boolean hover = inside(mouseX, mouseY, list[0] + 1, ry, list[2] - 2, 18);
                 pose.pushPose();
-                pose.translate(0.0, 0.0, 300.0);
+                pose.translate(0.0, 0.0, 320.0);
                 if (picked || hover) {
                     GuiComponent.fill(pose, list[0] + 1, ry, list[0] + list[2] - 1, ry + 18, picked ? 0x40B5E04A : 0x20FFFFFF);
                 }
                 String name = choice.label().replace("Inventory: ", "");
                 font.draw(pose, font.plainSubstrByWidth(name, list[2] - 26), list[0] + 22, ry + 5, picked ? BinderLayout.LIME & 0xFFFFFF : WHITE);
                 pose.popPose();
-                this.renderItemAt(choice.icon(), list[0] + 3, ry + 1, 300.0F);
+                this.renderItemAt(choice.icon(), list[0] + 3, ry + 1, 230.0F);
                 final int index = i;
                 this.overRegions.add(new Region(list[0], ry, list[2], 18, () -> this.pickActive("inv:" + index)));
             }
@@ -1120,15 +1125,28 @@ final class BestPanel {
             maxX = Math.max(maxX, problem.slotX(slot));
             maxY = Math.max(maxY, problem.slotY(slot));
         }
-        int frameW = (maxX - minX + 1) * CELL + 14;
-        int frameH = (maxY - minY + 1) * CELL + 14;
-        int fx = right - frameW;
-        int fy = statsTop - 1 - frameH;
+        // Where Vault puts a deck's cards (CardBinderContainer.updateDeckSlots), for a deck W wide and
+        // H tall: x = 42 - W*18 + column*18, y = 108 - H*18 + row*18 from its corner point, so the
+        // deck ends 49 across and 114 down. Ours is the same, shifted so it ends at right, so a deck
+        // drawn over Vault's deck area lands on Vault's own pixels.
+        int columns = maxX + 1;
+        int rowsTall = maxY + 1;
+        int baseX = right - 7 - columns * CELL;
+        int baseY = statsTop - 1 - 6 - rowsTall * CELL;
+        int firstX = baseX + minX * CELL;
+        int firstY = baseY + minY * CELL;
+        // Vault's frame: 7 out from the first card, (last - first) + 32 wide and + 31 tall.
+        int fx = firstX - 7;
+        int fy = firstY - 7;
+        int frameW = (maxX - minX) * CELL + 32;
+        int frameH = (maxY - minY) * CELL + 31;
         GuiComponent.fill(pose, fx, fy, fx + frameW, fy + frameH, edge);
         GuiComponent.fill(pose, fx + 1, fy + 1, fx + frameW - 1, fy + frameH - 1, 0xFFD9BE93);
         for (int slot = 0; slot < problem.slotCount(); slot++) {
-            int cx = fx + 7 + (problem.slotX(slot) - minX) * CELL;
-            int cy = fy + 7 + (problem.slotY(slot) - minY) * CELL;
+            int ix = baseX + problem.slotX(slot) * CELL;
+            int iy = baseY + problem.slotY(slot) * CELL;
+            int cx = ix - 1;
+            int cy = iy - 1;
             boolean moved = changed != null && slot < changed.length && changed[slot];
             if (moved) {
                 GuiComponent.fill(pose, cx - 1, cy - 1, cx + CELL, cy + CELL, edge);
@@ -1137,9 +1155,9 @@ final class BestPanel {
             int kind = layout == null ? -1 : layout[slot];
             if (kind >= 0) {
                 if (itemZ != 0.0F) {
-                    this.renderItemAt(problem.kindStack(kind), cx + 1, cy + 1, itemZ);
+                    this.renderItemAt(problem.kindStack(kind), ix, iy, itemZ);
                 } else {
-                    this.mc.getItemRenderer().renderAndDecorateItem(problem.kindStack(kind), cx + 1, cy + 1);
+                    this.mc.getItemRenderer().renderAndDecorateItem(problem.kindStack(kind), ix, iy);
                 }
             }
             if (inside(mouseX, mouseY, cx, cy, CELL - 1, CELL - 1)) {
