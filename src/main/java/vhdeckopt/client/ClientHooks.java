@@ -42,6 +42,8 @@ public final class ClientHooks {
     /** Where the mouse was this frame, for drawing our boxes (the background event does not carry it). */
     private static int mouseX;
     private static int mouseY;
+    /** True while we draw the binder screen ourselves with the mouse moved away (see onDrawPre). */
+    private static boolean redrawing;
 
     private ClientHooks() {
     }
@@ -198,10 +200,33 @@ public final class ClientHooks {
 
     @SubscribeEvent
     public static void onDrawPre(ScreenEvent.DrawScreenEvent.Pre event) {
+        if (redrawing) {
+            // Our own redraw with the mouse moved away (below): let it through as it is.
+            return;
+        }
         mouseX = event.getMouseX();
         mouseY = event.getMouseY();
-        if (overlay != null && binder(event.getScreen()) != null) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen == null) {
+            return;
+        }
+        if (overlay != null) {
             event.setCanceled(true);
+        } else if (BEST.hidesVaultAt(screen, mouseX, mouseY)) {
+            // The mouse is over something of ours drawn on top of Vault (a picked deck over its deck
+            // area, the list of inventory decks). Draw the screen as if the mouse were elsewhere, so
+            // Vault shows no highlight or tooltip under ours and has no slot under the mouse for keys.
+            event.setCanceled(true);
+            redrawing = true;
+            try {
+                net.minecraftforge.client.ForgeHooksClient.drawScreen(screen, event.getPoseStack(), -1000, -1000, Minecraft.getInstance().getFrameTime());
+            } catch (Throwable t) {
+                // Without that hook: draw it ourselves, then our part after it.
+                screen.render(event.getPoseStack(), -1000, -1000, Minecraft.getInstance().getFrameTime());
+                drawAfterVault(event.getPoseStack(), screen);
+            } finally {
+                redrawing = false;
+            }
         }
     }
 
@@ -211,17 +236,28 @@ public final class ClientHooks {
         if (screen == null) {
             return;
         }
-        PoseStack pose = event.getPoseStack();
         if (overlay != null) {
-            overlay.render(pose, screen, event.getMouseX(), event.getMouseY());
+            overlay.render(event.getPoseStack(), screen, event.getMouseX(), event.getMouseY());
             return;
+        }
+        drawAfterVault(event.getPoseStack(), screen);
+    }
+
+    /**
+     * Ours, drawn after Vault: a picked deck over its deck area and the list of
+     * inventory decks, the old panel's button, then whichever tooltip of ours
+     * the mouse is over. Uses the real mouse, even during the redraw above.
+     */
+    private static void drawAfterVault(PoseStack pose, AbstractContainerScreen<?> screen) {
+        if (BinderLayout.isPlaced(screen)) {
+            BEST.renderOver(pose, screen, mouseX, mouseY);
         }
         // The old panel's button: "All decks (dev)" in the JEI row once the binder is slid into the
         // corner, else the old "Best" button beside the deck slot.
         int[] button = buttonRect(screen);
         int x = button[0];
         int y = button[1];
-        boolean hover = overButton(screen, event.getMouseX(), event.getMouseY());
+        boolean hover = overButton(screen, mouseX, mouseY);
         boolean placed = BinderLayout.isPlaced(screen);
         GuiComponent.fill(pose, x, y, x + button[2], y + button[3], placed ? 0xFF55566A : 0xFF000000);
         GuiComponent.fill(pose, x + 1, y + 1, x + button[2] - 1, y + button[3] - 1,
@@ -233,9 +269,9 @@ public final class ClientHooks {
             List<Component> lines = List.of(
                 new TextComponent("The old optimizer panel"),
                 new TextComponent("§7Kept for comparing numbers. Escape comes back here."));
-            screen.renderComponentTooltip(pose, lines, event.getMouseX(), event.getMouseY());
+            screen.renderComponentTooltip(pose, lines, mouseX, mouseY);
         } else if (placed) {
-            BEST.renderTooltip(pose, screen, event.getMouseX(), event.getMouseY());
+            BEST.renderTooltip(pose, screen, mouseX, mouseY);
         }
     }
 
