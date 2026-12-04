@@ -223,6 +223,15 @@ final class BestPanel {
 
     /** Reads the decks and starts searching them. */
     private void start() {
+        this.start(null);
+    }
+
+    /**
+     * As above. With previous (the search being replaced, when only the Active
+     * deck changed), deck types it finished searching keep their results: their
+     * cards are every card you have, whichever deck is Active.
+     */
+    private void start(SearchQueue previous) {
         this.close();
         this.started = true;
         this.message = null;
@@ -338,6 +347,17 @@ final class BestPanel {
             }
         }
         this.queue.previewCards(inDecks);
+        if (previous != null) {
+            for (int index : this.squares) {
+                VaultAdapter.DeckChoice choice = this.queue.deck(index).choice;
+                for (SearchQueue.Deck old : previous.decks()) {
+                    if (old.choice.isPreview() && old.choice.label().equals(choice.label())) {
+                        this.queue.adopt(index, old);
+                        break;
+                    }
+                }
+            }
+        }
         List<VaultAdapter.DeckChoice> yourDecks = new ArrayList<>();
         for (VaultAdapter.DeckChoice choice : all) {
             if (!choice.isPreview() && !choice.isCoreTrial()) {
@@ -393,7 +413,8 @@ final class BestPanel {
         this.listOpen = false;
         this.activeKey = key.equals(this.activeKey) ? "slot" : key;
         this.strip.clearPreview();
-        this.start();
+        // Only the Active deck changed: the deck types keep their results, unless the settings changed too.
+        this.start(this.settingsChanged ? null : this.queue);
     }
 
     /** What a square previews, as a key that survives a new search. */

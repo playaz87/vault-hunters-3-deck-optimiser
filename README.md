@@ -156,7 +156,12 @@ Above the binder, about your deck (marked in blue):
 An empty deck's text shows its sockets.
 
 Best searches your deck first, then a quick pass of every type, then each
-type in full; a square you click jumps the queue. It waits for the server's
+type in full. Whatever the Best layouts box shows (your Active deck, or the
+gold preview deck) always goes first: when it needs a thread, searches of
+other decks stop and go back in the queue. Picking another Active deck keeps
+the deck types' finished results (their cards are every card you have, so
+they do not change), and only the new Active deck and its core trials are
+searched; unless weights or caps changed since the last run. It waits for the server's
 copy of the whole binder, then searches again when a different deck goes
 into the slot or the binder's cards change. It uses the weights and caps
 shared with the old panel, and searches weighted stats only: required cards and
