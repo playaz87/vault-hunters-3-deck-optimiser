@@ -347,6 +347,63 @@ public final class VaultAdapter {
             deckType(stack), copy);
     }
 
+    /** A core tried in a deck: the trial deck, the core itself, and whether it came from the chest. */
+    public record CoreTrial(DeckChoice trial, ItemStack core, boolean fromChest) {
+    }
+
+    /**
+     * Stat cores tried in one deck, for the Best column: the cores in your
+     * inventory and those found in the chest by the binder, stat cores only
+     * (not Bounty or the other resource cores, nor dummy ones), one of each
+     * kind (the game's own idea of the same core: the same id), keeping the
+     * better roll by the game's own test. Only cores the deck can take: a
+     * free socket, or better than the matching core it has. Client side.
+     */
+    public static List<CoreTrial> statCoreTrials(DeckChoice deck, Player player, List<ItemStack> chestCores) {
+        List<ItemStack> candidates = new ArrayList<>();
+        Set<ItemStack> fromChest = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (player != null) {
+            candidates.addAll(player.getInventory().items);
+        }
+        for (ItemStack core : chestCores) {
+            candidates.add(core);
+            fromChest.add(core);
+        }
+        Map<String, ItemStack> best = new LinkedHashMap<>();
+        Map<String, DeckModifier<?>> bestModifier = new HashMap<>();
+        for (ItemStack stack : candidates) {
+            if (!isCore(stack)) {
+                continue;
+            }
+            DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(stack).orElse(null);
+            if (modifier == null || !isStatCore(modifier)) {
+                continue;
+            }
+            String id = String.valueOf(modifier.getId());
+            DeckModifier<?> kept = bestModifier.get(id);
+            if (kept == null || modifier.isBetter(kept)) {
+                best.put(id, stack);
+                bestModifier.put(id, modifier);
+            }
+        }
+        List<CoreTrial> out = new ArrayList<>();
+        for (ItemStack core : best.values()) {
+            DeckChoice trial = coreTrial(deck, core, fromChest.contains(core));
+            if (trial != null) {
+                out.add(new CoreTrial(trial, core.copy(), fromChest.contains(core)));
+            }
+        }
+        return out;
+    }
+
+    /** A core that changes card stats: not Bounty or the other resource cores, nor a dummy. */
+    private static boolean isStatCore(DeckModifier<?> modifier) {
+        return !(modifier instanceof BountyDeckModifier)
+            && !(modifier instanceof iskallia.vault.core.card.modifier.deck.ResourceDoubleDeckModifier)
+            && !(modifier instanceof iskallia.vault.core.card.modifier.deck.ResourceRequirementDeckModifier)
+            && !(modifier instanceof iskallia.vault.core.card.modifier.deck.DummyDeckModifier);
+    }
+
     /** A deck core: a the_vault:deck_socket item holding a modifier. */
     private static boolean isCore(ItemStack stack) {
         return !stack.isEmpty() && stack.getItem() instanceof DeckSocketItem && DeckSocketItem.getDeckModifier(stack).isPresent();

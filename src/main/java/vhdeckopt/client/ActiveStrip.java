@@ -658,7 +658,7 @@ final class ActiveStrip {
         if (target == null) {
             why = "Nothing better to apply.";
         } else if (this.owner.typePreviewed()) {
-            why = "A deck type is in the preview: Apply only rearranges your deck. Hide the preview first.";
+            why = "A deck type or a core is in the preview: Apply only rearranges your deck as it is. Hide the preview first.";
         } else if (deck.full == null) {
             why = "Wait for the search to finish.";
         } else if (!this.problem.inBinder()) {

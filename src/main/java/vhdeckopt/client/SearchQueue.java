@@ -126,6 +126,8 @@ final class SearchQueue {
     private final boolean statsOnly;
     /** Extra cards for previews only: the cards in your own deck, which you would move into the new one. */
     private List<VaultAdapter.Sourced> previewCards = List.of();
+    /** Your decks, for cards from your other decks; null to use the decks searched. */
+    private List<VaultAdapter.DeckChoice> otherDecks;
     private final long seed = System.nanoTime();
 
     private volatile int generation;
@@ -215,11 +217,15 @@ final class SearchQueue {
         long started = System.nanoTime();
         try {
             List<VaultAdapter.Sourced> pool = this.spare;
+            boolean otherDecks = this.useOtherDecks;
             if (deck.choice.isPreview() && !this.previewCards.isEmpty()) {
                 pool = new ArrayList<>(this.spare);
                 pool.addAll(this.previewCards);
+                // The previews already have every deck's cards.
+                otherDecks = false;
             }
-            VaultAdapter.DeckProblem problem = VaultAdapter.capture(deck.choice, this.choices, pool, this.useOtherDecks);
+            VaultAdapter.DeckProblem problem = VaultAdapter.capture(deck.choice, this.otherDecks != null ? this.otherDecks : this.choices,
+                pool, otherDecks);
             if (problem == null) {
                 deck.captureError = "Could not read that deck.";
                 return;
@@ -315,6 +321,11 @@ final class SearchQueue {
         deck.resourceMinimum = weights.aimForBounty && !this.statsOnly ? deck.problem.resourceMinimum() : 0;
         deck.currentMeetsTargets = meetsTargets(problem(deck), deck.problem.current());
         deck.currentScore = scoring.score(deck.viewEvaluator.totals(deck.problem.current()));
+    }
+
+    /** Every deck you have, for "cards from my other decks" when only some are searched (call before begin). */
+    void otherDecks(List<VaultAdapter.DeckChoice> decks) {
+        this.otherDecks = List.copyOf(decks);
     }
 
     /** Cards offered to previews only (call before begin). */

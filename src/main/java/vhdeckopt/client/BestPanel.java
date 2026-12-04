@@ -96,8 +96,11 @@ final class BestPanel {
     private int active = -1;
     /** The queue indices of the deck types, in decks.json order. */
     private final List<Integer> squares = new ArrayList<>();
-    /** The deck type previewed, by its id ("" for none): kept across searches. */
-    private String selectedType = "";
+    /** The stat cores tried in your Active deck: their queue indices, and each trial with its core. */
+    private final List<Integer> coreSquares = new ArrayList<>();
+    private final Map<Integer, VaultAdapter.CoreTrial> coreTrials = new java.util.HashMap<>();
+    /** What the preview shows: "type:<id>" or "core:<label>" ("" for none); kept across searches. */
+    private String selectedKey = "";
     private String message;
 
     // The previewed layout and its text, rebuilt only when its results change.
@@ -152,6 +155,13 @@ final class BestPanel {
         }
     }
 
+    /** The cores in the chest by the binder have arrived (or changed): try them too. */
+    void coresArrived() {
+        if (this.started) {
+            this.restartIn = SETTLE_TICKS;
+        }
+    }
+
     /** The server's copy of the whole binder has arrived. */
     void binderArrived() {
         if (this.started) {
@@ -200,6 +210,8 @@ final class BestPanel {
         this.active = -1;
         this.decksRead = null;
         this.squares.clear();
+        this.coreSquares.clear();
+        this.coreTrials.clear();
 
         List<VaultAdapter.DeckChoice> all = VaultAdapter.deckChoices(this.menu, this.mc.player, List.of());
         List<VaultAdapter.DeckChoice> choices = new ArrayList<>();
@@ -219,6 +231,14 @@ final class BestPanel {
             if (choice.isPreview()) {
                 this.squares.add(choices.size());
                 choices.add(choice);
+            }
+        }
+        if (activeDeck != null) {
+            // Stat cores you carry or keep in the chest by the binder, tried in your Active deck.
+            for (VaultAdapter.CoreTrial trial : VaultAdapter.statCoreTrials(activeDeck, this.mc.player, ClientHooks.chestCores(this.menu))) {
+                this.coreSquares.add(choices.size());
+                this.coreTrials.put(choices.size(), trial);
+                choices.add(trial.trial());
             }
         }
         if (choices.isEmpty()) {
@@ -264,6 +284,14 @@ final class BestPanel {
             }
         }
         this.queue.previewCards(inDecks);
+        List<VaultAdapter.DeckChoice> yourDecks = new ArrayList<>();
+        for (VaultAdapter.DeckChoice choice : all) {
+            if (!choice.isPreview() && !choice.isCoreTrial()) {
+                yourDecks.add(choice);
+            }
+        }
+        // For "Cards from my other decks": your Active deck's layouts may use them when it is on.
+        this.queue.otherDecks(yourDecks);
         this.decksRead = "Read your decks: " + inDecks.size() + " cards (slot " + slotCards + ", Curio " + wornCards
             + ", " + inventoryDecks + (inventoryDecks == 1 ? " deck" : " decks") + " in your inventory " + inventoryCards + ").";
         // The Active deck's full search goes first; a square clicked later jumps the queue.
@@ -272,14 +300,22 @@ final class BestPanel {
         this.queue.begin();
     }
 
-    /** The queue index of the previewed type, or -1. */
+    /** What a square previews, as a key that survives a new search. */
+    private String key(int index) {
+        VaultAdapter.DeckChoice choice = this.queue.deck(index).choice;
+        return this.coreTrials.containsKey(index) ? "core:" + choice.label() : "type:" + choice.type();
+    }
+
+    /** The queue index of the previewed deck type or core, or -1. */
     private int selectedIndex() {
-        if (this.queue == null || this.selectedType.isEmpty()) {
+        if (this.queue == null || this.selectedKey.isEmpty()) {
             return -1;
         }
-        for (int index : this.squares) {
-            if (this.queue.deck(index).choice.type().equals(this.selectedType)) {
-                return index;
+        for (List<Integer> list : List.of(this.squares, this.coreSquares)) {
+            for (int index : list) {
+                if (this.key(index).equals(this.selectedKey)) {
+                    return index;
+                }
             }
         }
         return -1;
@@ -287,12 +323,12 @@ final class BestPanel {
 
     private void select(int index) {
         OptimizerOverlay.click();
-        String type = this.queue.deck(index).choice.type();
-        if (type.equals(this.selectedType)) {
-            this.selectedType = "";
+        String key = this.key(index);
+        if (key.equals(this.selectedKey)) {
+            this.selectedKey = "";
             return;
         }
-        this.selectedType = type;
+        this.selectedKey = key;
         this.strip.clearPreview();
         // Its full search jumps the queue.
         this.queue.focus(index, this.weights);
@@ -452,26 +488,9 @@ final class BestPanel {
         for (int i = 0; i < this.squares.size(); i++) {
             int index = this.squares.get(i);
             SearchQueue.Deck deck = queue.deck(index);
-            int sx = x + (i % perRow) * PITCH_X;
-            int sy = y + (i / perRow) * PITCH_Y;
-            boolean hover = inside(mouseX, mouseY, sx, sy, SQUARE, SQUARE);
-            int edge = index == selected ? BinderLayout.GOLD : hover ? 0xFF9A9AA8 : 0xFF55566A;
-            GuiComponent.fill(pose, sx, sy, sx + SQUARE, sy + SQUARE, edge);
-            GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xFF2A2B33);
-            this.renderItem(deck.choice.icon(), sx + 3, sy + 3, 1.0F);
-            if (deck.choice.type().equals(activeType) && !activeType.isEmpty()) {
-                // Above the item: the Active deck's type.
-                pose.pushPose();
-                pose.translate(0.0, 0.0, 300.0);
-                GuiComponent.fill(pose, sx + SQUARE - 6, sy + 2, sx + SQUARE - 2, sy + 6, BinderLayout.CYAN);
-                pose.popPose();
-            }
-            Gain gain = gain(deck, activeScore);
-            this.small(pose, font, gain.text, sx + SQUARE / 2.0F, sy + SQUARE + 2, gain.colour);
-            this.regions.add(new Region(sx, sy, SQUARE, SQUARE, () -> this.select(index)));
-            if (hover) {
-                this.tooltip = this.squareTooltip(deck, gain, activeDeck, index == selected);
-            }
+            boolean yours = deck.choice.type().equals(activeType) && !activeType.isEmpty();
+            this.drawSquare(pose, font, x + (i % perRow) * PITCH_X, y + (i / perRow) * PITCH_Y, index, deck.choice.icon(), yours,
+                activeScore, activeDeck, selected, mouseX, mouseY);
         }
         y += ((this.squares.size() + perRow - 1) / perRow) * PITCH_Y + 2;
 
@@ -481,27 +500,49 @@ final class BestPanel {
         lx += font.draw(pose, ": in the preview.  ", lx, y, GREY) - lx;
         lx += font.draw(pose, "Blue dot", lx, y, CYAN) - lx;
         font.draw(pose, font.plainSubstrByWidth(": your deck's type.", Math.max(0, columnW - lx - 6)), lx, y, GREY);
-        y += 16;
-        font.draw(pose, font.plainSubstrByWidth("Cores and the rest of Best: coming next.", columnW - 12), x, y, DIM);
+        y += 18;
+
+        // Cores: stat cores you carry or keep in the chest by the binder, tried in your Active deck.
+        int cx = font.draw(pose, "Cores", x, y, WHITE);
+        font.draw(pose, font.plainSubstrByWidth(" you carry, and in the chest by the binder", Math.max(0, columnW - cx - 6)), cx, y, GREY);
+        y += 12;
+        if (activeDeck == null) {
+            font.draw(pose, font.plainSubstrByWidth("No deck to try cores in.", columnW - 12), x, y, GREY);
+        } else if (this.coreSquares.isEmpty()) {
+            for (FormattedCharSequence line : font.split(new TextComponent(
+                "No stat cores your deck can take: it needs a free socket, or a core better than the one it has."), columnW - 12)) {
+                font.draw(pose, line, x, y, GREY);
+                y += 10;
+            }
+        } else {
+            for (int i = 0; i < this.coreSquares.size(); i++) {
+                int index = this.coreSquares.get(i);
+                this.drawSquare(pose, font, x + (i % perRow) * PITCH_X, y + (i / perRow) * PITCH_Y, index, this.coreTrials.get(index).core(), false,
+                    activeScore, activeDeck, selected, mouseX, mouseY);
+            }
+        }
+
+        this.drawJeiRow(pose, font, screen, mouseX, mouseY);
 
         // The strip first: it picks up the Active deck's layouts the preview may show.
         this.strip.render(pose, screen, mouseX, mouseY);
         ActiveStrip.LayoutPreview layoutPreview = this.strip.preview();
         if (selected >= 0) {
-            this.drawTypePreview(pose, font, screen, queue, queue.deck(selected), activeScore, mouseX, mouseY);
+            this.drawTypePreview(pose, font, screen, queue, queue.deck(selected), this.previewIcon(selected), this.previewName(selected),
+                activeScore, mouseX, mouseY);
         } else if (layoutPreview != null) {
             this.drawLayoutPreview(pose, font, screen, layoutPreview, mouseX, mouseY);
         }
     }
 
-    /** Whether a deck type is previewed (gold). */
+    /** Whether a deck type or a core trial is previewed (gold). */
     boolean typePreviewed() {
         return this.selectedIndex() >= 0;
     }
 
     /** Hides a type preview: a layout of your deck is being previewed instead. */
     void clearTypePreview() {
-        this.selectedType = "";
+        this.selectedKey = "";
     }
 
     /** Draws the tooltip for whatever of ours the mouse is over, above everything. */
@@ -535,9 +576,97 @@ final class BestPanel {
         return new Gain(text, colour, gain, rough, true);
     }
 
-    private List<Component> squareTooltip(SearchQueue.Deck deck, Gain gain, SearchQueue.Deck activeDeck, boolean selected) {
+    /** One square: a deck type or a core, its icon, and its gain under it; gold when it is in the preview. */
+    private void drawSquare(PoseStack pose, Font font, int sx, int sy, int index, ItemStack icon, boolean yours, Double activeScore,
+                            SearchQueue.Deck activeDeck, int selected, int mouseX, int mouseY) {
+        SearchQueue.Deck deck = this.queue.deck(index);
+        boolean hover = inside(mouseX, mouseY, sx, sy, SQUARE, SQUARE);
+        int edge = index == selected ? BinderLayout.GOLD : hover ? 0xFF9A9AA8 : 0xFF55566A;
+        GuiComponent.fill(pose, sx, sy, sx + SQUARE, sy + SQUARE, edge);
+        GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xFF2A2B33);
+        this.renderItem(icon, sx + 3, sy + 3, 1.0F);
+        if (yours) {
+            // Above the item: the Active deck's type.
+            pose.pushPose();
+            pose.translate(0.0, 0.0, 300.0);
+            GuiComponent.fill(pose, sx + SQUARE - 6, sy + 2, sx + SQUARE - 2, sy + 6, BinderLayout.CYAN);
+            pose.popPose();
+        }
+        Gain gain = gain(deck, activeScore);
+        this.small(pose, font, gain.text, sx + SQUARE / 2.0F, sy + SQUARE + 2, gain.colour);
+        this.regions.add(new Region(sx, sy, SQUARE, SQUARE, () -> this.select(index)));
+        if (hover) {
+            this.tooltip = this.squareTooltip(index, deck, gain, activeDeck, index == selected);
+        }
+    }
+
+    /** What the preview is called: a deck type's name, or "Extended Deck + Crimson Core" for a core. */
+    private String previewName(int index) {
+        VaultAdapter.DeckChoice choice = this.queue.deck(index).choice;
+        if (!this.coreTrials.containsKey(index)) {
+            return typeName(choice);
+        }
+        String label = choice.label();
+        int colon = label.indexOf(": ");
+        label = colon >= 0 ? label.substring(colon + 2) : label;
+        return label.endsWith(" (chest)") ? label.substring(0, label.length() - " (chest)".length()) : label;
+    }
+
+    private ItemStack previewIcon(int index) {
+        VaultAdapter.CoreTrial trial = this.coreTrials.get(index);
+        return trial != null ? trial.core() : this.queue.deck(index).choice.icon();
+    }
+
+    /**
+     * The row between JEI's two corner buttons: the "Cards from my other decks"
+     * switch on the left, with what it means. (The old panel's button sits on
+     * the right; ClientHooks draws it.)
+     */
+    private void drawJeiRow(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
+        int y = screen.height - BinderLayout.JEI_ROW + 5;
+        int x = BinderLayout.JEI_CLEAR;
+        String label = "Cards from my other decks: " + (this.weights.useOtherDecks ? "on" : "off");
+        int w = font.width(label) + 12;
+        boolean hover = inside(mouseX, mouseY, x, y, w, 18);
+        boolean on = this.weights.useOtherDecks;
+        GuiComponent.fill(pose, x, y, x + w, y + 18, on ? BinderLayout.CYAN : 0xFF55566A);
+        GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + 17, hover ? 0xFF4A4E60 : 0xFF2B2B33);
+        font.draw(pose, label, x + 6, y + 5, on ? WHITE : GREY);
+        this.regions.add(new Region(x, y, w, 18, () -> {
+            OptimizerOverlay.click();
+            this.weights.useOtherDecks = !this.weights.useOtherDecks;
+            this.weightsChanged();
+        }));
+        String note = on ? "Your deck's layouts may use them; Apply can't take them out (marked on the card). Re-run to apply."
+            : "Off: your deck's layouts keep to the binder, your inventory and the deck itself.";
+        int noteX = x + w + 8;
+        int noteW = screen.width - BinderLayout.JEI_CLEAR - BinderLayout.DEV_W - 8 - noteX;
+        if (noteW > 20) {
+            font.draw(pose, font.plainSubstrByWidth(note, noteW), noteX, y + 5, GREY);
+        }
+        if (hover) {
+            this.tooltip = List.of(new TextComponent("Cards from my other decks"),
+                new TextComponent("§7On: your deck's own layouts may use cards from your other"),
+                new TextComponent("§7decks (Curio, inventory). Apply cannot take cards out of"),
+                new TextComponent("§7another deck, so it is greyed out for layouts that need them."),
+                new TextComponent("§7Previews always use every card you have."),
+                new TextComponent("§7Changing it lights Re-run."));
+        }
+    }
+
+    private List<Component> squareTooltip(int index, SearchQueue.Deck deck, Gain gain, SearchQueue.Deck activeDeck, boolean selected) {
         List<Component> lines = new ArrayList<>();
-        lines.add(new TextComponent(typeName(deck.choice)));
+        VaultAdapter.CoreTrial trial = this.coreTrials.get(index);
+        if (trial != null) {
+            lines.addAll(this.mc.screen instanceof AbstractContainerScreen<?> screen ? screen.getTooltipFromItem(trial.core())
+                : List.of(trial.core().getHoverName()));
+            lines.add(new TextComponent("§8" + (trial.fromChest() ? "In the chest by the binder." : "In your inventory.")));
+            if (deck.choice.coreRollsSlots()) {
+                lines.add(new TextComponent("§6Picks its slots at random when socketed: yours may differ."));
+            }
+        } else {
+            lines.add(new TextComponent(typeName(deck.choice)));
+        }
         if (deck.captureError != null) {
             lines.add(new TextComponent("§c" + deck.captureError));
         } else if (!gain.known()) {
@@ -552,6 +681,9 @@ final class BestPanel {
             } else if (deck.fullRuns > 0) {
                 lines.add(new TextComponent("§8" + deck.fullAgree + " of " + deck.fullRuns + " runs agreed on the best."));
             }
+        }
+        if (trial != null && gain.known()) {
+            lines.add(new TextComponent("§8That is your deck with this core socketed, in its best layout."));
         }
         lines.add(new TextComponent(selected ? "§7Click to hide the preview." : "§7Click to preview it beside your deck."));
         return lines;
@@ -568,18 +700,18 @@ final class BestPanel {
     }
 
     /**
-     * The previewed type: a gold marker beside the binder's deck slot, its name
-     * and gain on the line under our stats box, and its best layout (see
-     * drawMirror), all in gold.
+     * The previewed deck type or core trial: a gold marker beside the binder's
+     * deck slot, its name and gain on the line under our stats box, and its
+     * best layout (see drawMirror), all in gold. A core trial is your deck with
+     * the core socketed: a look only, never applied.
      */
     private void drawTypePreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, SearchQueue queue, SearchQueue.Deck deck,
-                                 Double activeScore, int mouseX, int mouseY) {
-        this.scrollFor("type:" + deck.choice.type());
-        this.drawMarker(pose, screen, deck.choice.icon(), BinderLayout.GOLD, "Previewing " + typeName(deck.choice), () -> this.selectedType = "",
-            mouseX, mouseY);
+                                 ItemStack icon, String name, Double activeScore, int mouseX, int mouseY) {
+        this.scrollFor(this.selectedKey);
+        this.drawMarker(pose, screen, icon, BinderLayout.GOLD, "Previewing " + name, () -> this.selectedKey = "", mouseX, mouseY);
 
         Gain gain = gain(deck, activeScore);
-        this.drawNameLine(pose, font, screen, deck.choice.icon(), typeName(deck.choice), GOLD, gain.text(), gain.colour(), BinderLayout.GOLD);
+        this.drawNameLine(pose, font, screen, icon, name, GOLD, gain.text(), gain.colour(), BinderLayout.GOLD);
         if (!deck.captured()) {
             font.draw(pose, deck.captureError != null ? deck.captureError : "Reading the deck...",
                 BinderLayout.previewLeft(screen) + 4, BinderLayout.statsTop(screen) + 4, GREY);
