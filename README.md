@@ -123,8 +123,10 @@ Above the binder, about your deck (marked in blue):
   `-` / `+` change a weight (Shift for steps of 1); click a weight or cap to
   type it (Enter saves, Esc cancels, an empty cap removes it). Automatic caps
   show grey. A scroll bar shows when the list is longer than the strip.
-  **All** lists every stat a card can give; **Active** only the weighted ones
-  your deck or the selected layout has (the default once you have set a
+  **All** lists every stat a card can give; **Active** lists every stat you
+  have weighted yourself (even one the deck doesn't have yet, so you can
+  always re-weight it) plus any other stat your deck or the shown layout has;
+  a stat weighted 0 is left out (Active is the default once you have set a
   weight). Stats that are not numbers, like an ability's level, are left out,
   here and in scoring. The last column shows your deck now and the layout
   Apply would use. Changing a weight or cap lights **Re-run**: nothing
