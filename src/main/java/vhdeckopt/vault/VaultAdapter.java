@@ -1227,6 +1227,37 @@ public final class VaultAdapter {
             return borrowed;
         }
 
+        /**
+         * How many cards of the layout can only come out of one of your decks
+         * (the binder slot's, your Curio, your inventory's), other than this
+         * deck and the one labelled yours (your Active deck, whose cards it
+         * could use too): the copies needed beyond those.
+         */
+        public int fromOtherDecks(int[] layout, String yours) {
+            int[] used = new int[this.kinds.size()];
+            for (int kind : layout) {
+                if (kind >= 0) {
+                    used[kind]++;
+                }
+            }
+            int needed = 0;
+            for (int kind = 0; kind < used.length; kind++) {
+                if (used[kind] == 0) {
+                    continue;
+                }
+                int inDecks = 0;
+                for (Map.Entry<String, Integer> source : this.kinds.get(kind).sources.entrySet()) {
+                    String where = source.getKey();
+                    if (!where.equals(yours)
+                        && (where.startsWith("In binder: ") || where.startsWith("Equipped: ") || where.startsWith("Inventory: "))) {
+                        inDecks += source.getValue();
+                    }
+                }
+                needed += Math.max(0, used[kind] - (this.kinds.get(kind).count - inDecks));
+            }
+            return needed;
+        }
+
         /** Whether some copies of this kind sit in another of the player's decks. */
         public boolean kindBorrowed(int kind) {
             return this.kinds.get(kind).borrowed > 0;

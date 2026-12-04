@@ -128,6 +128,9 @@ Above them, a box over each deck, and the stats over the binder:
 - **Preview layouts** (gold), over the preview: the best three layouts of
   the deck type or core picked in Best, with their gains over your Active
   deck as it is. The row you pick (#1 to start) is the one in the preview.
+  Previews use every card you have, your other decks' too, so under the rows
+  it says how many cards the picked layout takes from your other decks (hover
+  for why); your Active deck uses them only with the two-card switch on.
   Its **Apply** is always greyed out: craft that deck, or socket that core,
   yourself, then use Apply in the Active box. Hover it for the reason.
 - **Active layouts** (in the Active deck's colour), over the binder's deck
