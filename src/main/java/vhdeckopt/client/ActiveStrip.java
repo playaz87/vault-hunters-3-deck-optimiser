@@ -463,8 +463,9 @@ final class ActiveStrip {
         this.button(pose, font, x + w - 44, y, 44, "Re-run", changed, mouseX, mouseY, this.owner::rerun);
         if (inside(mouseX, mouseY, x + 32, y, 64, 14)) {
             this.tooltip = List.of(new TextComponent("All: every stat a card can give."),
-                new TextComponent("§7Active: the weighted stats your deck or the"),
-                new TextComponent("§7selected layout has. A stat weighted 0 is ignored."));
+                new TextComponent("§7Active: every stat you have weighted, even if the deck"),
+                new TextComponent("§7doesn't have it yet, and any other stat it has."),
+                new TextComponent("§7A stat weighted 0 is left out and ignored."));
         } else if (inside(mouseX, mouseY, x + w - 44, y, 44, 14)) {
             this.tooltip = changed
                 ? List.of(new TextComponent("Search again with the changed weights and caps"))
@@ -495,11 +496,15 @@ final class ActiveStrip {
         y += ROW + 1;
 
         List<String> keys = this.problem.attributeKeys();
-        // Active: the weighted stats your deck or the selected layout actually has.
+        // Active: every stat you have weighted yourself (not 0), whether the deck has it or not, so you
+        // can always re-weight it; and any other stat your deck or the shown layout has, at the default weight.
         List<Integer> rows = new ArrayList<>();
         for (int attribute : this.numericOrder) {
+            String key = keys.get(attribute);
+            double weight = this.owner.weights().get(key);
             boolean has = current != null && (current.totals()[attribute] != 0.0 || shown.totals()[attribute] != 0.0);
-            if (all || this.owner.weights().get(keys.get(attribute)) != 0.0 && has) {
+            boolean active = weight != 0.0 && (this.owner.weights().isSet(key) || has);
+            if (all || active) {
                 rows.add(attribute);
             }
         }

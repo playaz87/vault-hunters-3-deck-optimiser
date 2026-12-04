@@ -75,6 +75,11 @@ public final class Weights {
         return this.defaultWeight;
     }
 
+    /** Whether the player has set this attribute's weight (rather than it using the default). */
+    public boolean isSet(String attribute) {
+        return this.weights.containsKey(attribute);
+    }
+
     /** Whether any weight has been set by the player (the rest use the default). */
     public boolean anySet() {
         return !this.weights.isEmpty();
