@@ -29,7 +29,8 @@ import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
  * - deck area: up to 176 wide, ending at 49 across and 114 down, growing up and left
  * - the binder's deck slot: 221 to 251 across
  *
- * Our preview marker sits at 228 to 250 across, so the group ends at 255.
+ * Our preview marker and Your decks sit at 228 to 250 across (above and
+ * under the deck slot), so the group ends at 255.
  */
 final class BinderLayout {
     /** Vault's extent, from the corner point. */
@@ -50,10 +51,18 @@ final class BinderLayout {
     static final int NAME_H = 14;
     static final int GROUP_BOTTOM = NAME_TOP + NAME_H;
 
-    /** The preview marker, beside the binder's deck slot (where the old panel's button was). */
+    /** The preview marker, above the binder's deck slot. */
     static final int MARKER_X = 228;
-    static final int MARKER_Y = 42;
+    static final int MARKER_Y = -15;
     static final int MARKER_SIZE = 22;
+    /** Your decks, under the binder's deck slot: Curio, then Inventory. */
+    static final int DECKS_X = 228;
+    static final int CURIO_Y = 46;
+    static final int INVENTORY_Y = 80;
+    static final int DECK_SQUARE = 22;
+    /** Vault's deck area and stats box, which a picked Curio or inventory deck is drawn over. */
+    static final int COVER_TOP = VAULT_TOP;
+    static final int DECK_BOTTOM = STATS_TOP - 1;
 
     /** The bottom row, kept clear: JEI's buttons sit in its corners. */
     static final int JEI_ROW = 28;
@@ -65,7 +74,10 @@ final class BinderLayout {
     static final int MARGIN = 4;
 
     static final int GOLD = 0xFFF5C23C;
+    /** The Active deck's colour, by where it is: the binder slot, your Curio slot, your inventory. */
     static final int CYAN = 0xFF5BC8E8;
+    static final int MAGENTA = 0xFFD45AD8;
+    static final int LIME = 0xFFB5E04A;
     private static final int PANEL = 0xE0101018;
     private static final int EDGE = 0xFF3A3B46;
     private static final int GREY = 0xFF9A9AA2;
@@ -175,7 +187,8 @@ final class BinderLayout {
         // The preview and its name line: drawn by BestPanel when a type is previewed, blank otherwise.
         out.add(new Box(previewX, top + VAULT_TOP, PREVIEW_W, VAULT_BOTTOM - VAULT_TOP, null, null, GOLD, false));
         out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, GOLD, false));
-        out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, "Active deck's label: to come", null, CYAN, true));
+        // The Active deck's label line: drawn by BestPanel, in the Active deck's colour.
+        out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, CYAN, false));
         return out;
     }
 

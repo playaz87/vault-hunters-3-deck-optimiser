@@ -73,11 +73,25 @@ own type. Hover a square for details.
 Click a square to preview that type: its best layout appears beside the
 binder's deck area at the same size, gold-edged, with the deck's own text
 under it level with the binder's, and the type's name and gain below that.
-A small square beside the binder's deck slot shows what the preview holds
-(gold for a deck type or a core, blue for a layout of your deck); click it,
+A small square above the binder's deck slot shows what the preview holds
+(gold for a deck type or a core, the Active deck's colour for a layout of it); click it,
 or the square or layout again, to hide the preview. The preview's text scrolls with the mouse
 wheel, with a scroll bar like the binder's when it runs long. A preview is
 only a look: it moves nothing.
+
+**Your decks**: under the binder's deck slot, a square for the deck in your
+Curio slot and one for the decks in your inventory (with a count; a list to
+pick from when there are two or more). Everything above works on your
+**Active** deck: the binder slot's deck (cyan) unless you pick your Curio deck
+(magenta) or an inventory deck (lime). A picked deck is drawn over the
+binder's deck area and stats box, replacing that view, and the line under
+the stats box names the Active deck in its colour; click it, or the picked
+square again, to go back to the binder slot's deck. While the mouse is over
+the picked deck the binder underneath shows no tooltips and takes no clicks.
+Gains, layouts, the Now column and layout previews all follow the Active
+deck and its colour. Apply for Curio and inventory decks comes next; for now
+it only rearranges the deck in the binder's slot. Each time the binder opens,
+it starts on the slot's deck.
 
 Under the deck types, **Cores** has a square for each stat core you carry or
 keep in the chest by the binder (not Bounty or the other resource cores),

@@ -49,7 +49,6 @@ final class ActiveStrip {
     private static final int RED = 0xFF6060;
     private static final int ORANGE = 0xFFA040;
     private static final int GOLD = BinderLayout.GOLD & 0xFFFFFF;
-    private static final int CYAN = BinderLayout.CYAN & 0xFFFFFF;
     private static final int ROW = 11;
     private static final int MAX_LAYOUTS = 3;
     private static final int KEY_ESCAPE = 256;
@@ -492,7 +491,7 @@ final class ActiveStrip {
         font.draw(pose, "Weight", weightX - 4, y, WHITE);
         font.draw(pose, "Cap", capX + 4, y, WHITE);
         String head = shown == null || shown == current ? "Now" : "Now → #" + target;
-        font.draw(pose, head, valueX, y, CYAN);
+        font.draw(pose, head, valueX, y, this.owner.activeColour() & 0xFFFFFF);
         y += ROW + 1;
 
         List<String> keys = this.problem.attributeKeys();
@@ -574,12 +573,13 @@ final class ActiveStrip {
         int top = 2;
         int bottom = this.bottom(screen);
         // A blue frame: this pane is about the Active deck, like the marks on it below.
-        GuiComponent.fill(pose, x - 4, top, x + w + 4, top + 1, BinderLayout.CYAN);
-        GuiComponent.fill(pose, x - 4, bottom - 1, x + w + 4, bottom, BinderLayout.CYAN);
-        GuiComponent.fill(pose, x - 4, top, x - 3, bottom, BinderLayout.CYAN);
-        GuiComponent.fill(pose, x + w + 3, top, x + w + 4, bottom, BinderLayout.CYAN);
+        int colour = this.owner.activeColour();
+        GuiComponent.fill(pose, x - 4, top, x + w + 4, top + 1, colour);
+        GuiComponent.fill(pose, x - 4, bottom - 1, x + w + 4, bottom, colour);
+        GuiComponent.fill(pose, x - 4, top, x - 3, bottom, colour);
+        GuiComponent.fill(pose, x + w + 3, top, x + w + 4, bottom, colour);
         int y = top + 5;
-        font.draw(pose, "Best layouts", x, y, CYAN);
+        font.draw(pose, "Best layouts", x, y, colour & 0xFFFFFF);
         y += 11;
         SearchQueue queue = this.owner.queue();
         int active = this.owner.activeIndex();
@@ -588,7 +588,7 @@ final class ActiveStrip {
             return;
         }
         SearchQueue.Deck deck = queue.deck(active);
-        font.draw(pose, deck.choice.inBinder() ? "for the deck in the slot" : "for your equipped deck", x, y, GREY);
+        font.draw(pose, "for " + this.owner.activeDescription(), x, y, GREY);
         y += 14;
         if (this.problem == null || this.views.isEmpty()) {
             font.draw(pose, font.plainSubstrByWidth(deck.captureError != null ? deck.captureError : "Reading your deck...", w), x, y, GREY);
@@ -600,7 +600,7 @@ final class ActiveStrip {
             boolean hover = inside(mouseX, mouseY, x - 2, y - 1, w + 4, ROW);
             boolean picked = i > 0 && i == this.selected;
             if (picked || hover) {
-                GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? 0x405BC8E8 : 0x20FFFFFF);
+                GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? (this.owner.activeColour() & 0xFFFFFF) | 0x40000000 : 0x20FFFFFF);
             }
             double score = this.scoring.score(view.totals());
             font.draw(pose, i == 0 ? "Current" : "#" + i, x, y, WHITE);
@@ -662,7 +662,7 @@ final class ActiveStrip {
         } else if (deck.full == null) {
             why = "Wait for the search to finish.";
         } else if (!this.problem.inBinder()) {
-            why = "Only the deck in the binder's slot can be rearranged.";
+            why = "Apply for your Curio and inventory decks is coming next (it needs the server). For now, put the deck in the binder's slot.";
         } else if (this.problem.borrowedNeeded(target.layout()) > 0) {
             why = "This layout uses cards from your other decks: move them into the binder first.";
         } else if (!this.serverHasMod()) {
@@ -676,7 +676,7 @@ final class ActiveStrip {
             String label = this.applyArmed ? "Confirm: move " + target.changes() + " slots"
                 : "Apply #" + number + " §a+" + OptimizerOverlay.number(gain) + " §7(" + target.changes()
                 + (target.changes() == 1 ? " move)" : " moves)");
-            GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : BinderLayout.CYAN);
+            GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : this.owner.activeColour());
             GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, hover ? 0xFF4A4E60 : 0xFF3B3E4E);
             font.draw(pose, label, x + (w - font.width(label)) / 2.0F, y + 5, WHITE);
             this.regions.add(new Region(x, y, w, h, () -> this.apply(target)));
@@ -756,8 +756,8 @@ final class ActiveStrip {
     private void editableCell(PoseStack pose, Font font, int x, int y, int w, boolean editing, String text, int colour, Runnable onClick) {
         if (editing) {
             GuiComponent.fill(pose, x, y - 2, x + w, y + 9, 0xFF000000);
-            GuiComponent.fill(pose, x, y - 2, x + w, y - 1, BinderLayout.CYAN);
-            GuiComponent.fill(pose, x, y + 8, x + w, y + 9, BinderLayout.CYAN);
+            GuiComponent.fill(pose, x, y - 2, x + w, y - 1, this.owner.activeColour());
+            GuiComponent.fill(pose, x, y + 8, x + w, y + 9, this.owner.activeColour());
             String shown = this.editText + ((System.currentTimeMillis() / 500) % 2 == 0 ? "_" : "");
             font.draw(pose, font.plainSubstrByWidth(shown, w - 2), x + 2, y, WHITE);
         } else {
