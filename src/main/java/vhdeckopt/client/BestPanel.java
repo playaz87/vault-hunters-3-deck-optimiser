@@ -102,6 +102,12 @@ final class BestPanel {
     /** The stat cores tried in your Active deck: their queue indices, and each trial with its core. */
     private final List<Integer> coreSquares = new ArrayList<>();
     private final Map<Integer, VaultAdapter.CoreTrial> coreTrials = new java.util.HashMap<>();
+    /** Stat cores you carry or keep in the chest by the binder: Best's Cores row, for the gold deck. */
+    private List<VaultAdapter.StatCore> statCores = List.of();
+    /** The cores picked for the gold deck, in socket order (kept across searches, like the gold deck). */
+    private List<ItemStack> goldCores = new ArrayList<>();
+    /** Gold decks with cores, added to the search as they are picked: key to queue index. */
+    private final Map<String, Integer> comboIndex = new java.util.HashMap<>();
     /** What the preview shows: "type:<id>" or "core:<label>" ("" for none); kept across searches. */
     private String selectedKey = "";
     private String message;
@@ -312,6 +318,8 @@ final class BestPanel {
         this.squares.clear();
         this.coreSquares.clear();
         this.coreTrials.clear();
+        this.comboIndex.clear();
+        this.statCores = VaultAdapter.statCores(this.mc.player, ClientHooks.chestCores(this.menu));
 
         List<VaultAdapter.DeckChoice> all = VaultAdapter.deckChoices(this.menu, this.mc.player, List.of());
         List<VaultAdapter.DeckChoice> choices = new ArrayList<>();
@@ -364,7 +372,8 @@ final class BestPanel {
             }
         }
         if (activeDeck != null) {
-            // Stat cores you carry or keep in the chest by the binder, tried in your Active deck.
+            // Stat cores you carry or keep in the chest by the binder, tried in your Active deck
+            // (by Vault's rules: a free socket, or better than its own); shown in the Active box.
             for (VaultAdapter.CoreTrial trial : VaultAdapter.statCoreTrials(activeDeck, this.mc.player, ClientHooks.chestCores(this.menu))) {
                 this.coreSquares.add(choices.size());
                 this.coreTrials.put(choices.size(), trial);
@@ -486,11 +495,10 @@ final class BestPanel {
 
     /** What a square previews, as a key that survives a new search. */
     private String key(int index) {
-        VaultAdapter.DeckChoice choice = this.queue.deck(index).choice;
-        return this.coreTrials.containsKey(index) ? "core:" + choice.label() : "type:" + choice.type();
+        return "type:" + this.queue.deck(index).choice.type();
     }
 
-    /** What the preview shows: "type:<id>", "core:<label>", or "" for none. */
+    /** What the preview shows: "type:<id>" (its cores aside), or "" for none. */
     String selectedKey() {
         return this.selectedKey;
     }
@@ -501,32 +509,129 @@ final class BestPanel {
         return index < 0 ? "" : this.previewName(index);
     }
 
-    /** The queue index of the previewed deck type or core, or -1. */
-    int selectedIndex() {
+    /** The queue index of the picked deck type's square (its cores aside), or -1. */
+    private int baseIndex() {
         if (this.queue == null || this.selectedKey.isEmpty()) {
             return -1;
         }
-        for (List<Integer> list : List.of(this.squares, this.coreSquares)) {
-            for (int index : list) {
-                if (this.key(index).equals(this.selectedKey)) {
-                    return index;
-                }
+        for (int index : this.squares) {
+            if (this.key(index).equals(this.selectedKey)) {
+                return index;
             }
         }
         return -1;
+    }
+
+    /**
+     * The queue index of the gold deck: the picked deck type, with the cores
+     * picked for it (added to the search the first time that mix is picked),
+     * or -1.
+     */
+    int selectedIndex() {
+        int base = this.baseIndex();
+        if (base < 0 || this.goldCores.isEmpty()) {
+            return base;
+        }
+        StringBuilder combo = new StringBuilder(this.selectedKey);
+        for (ItemStack core : this.goldCores) {
+            combo.append('|').append(core.getTag());
+        }
+        Integer index = this.comboIndex.get(combo.toString());
+        if (index == null) {
+            index = this.queue.add(VaultAdapter.withCores(this.queue.deck(base).choice, this.goldCores));
+            this.comboIndex.put(combo.toString(), index);
+        }
+        return index;
+    }
+
+    /** The most sockets the picked deck type can have (0 if none, or nothing picked). */
+    private int goldSockets() {
+        int base = this.baseIndex();
+        return base < 0 ? 0 : Math.max(0, this.queue.deck(base).choice.sockets());
     }
 
     private void select(int index) {
         OptimizerOverlay.click();
         String key = this.key(index);
         if (key.equals(this.selectedKey)) {
-            this.selectedKey = "";
+            this.unselect();
             return;
         }
         this.selectedKey = key;
+        // Its cores carry over, as many as fit.
+        int sockets = this.goldSockets();
+        if (this.goldCores.size() > sockets) {
+            this.goldCores = new ArrayList<>(this.goldCores.subList(0, sockets));
+        }
         this.strip.clearPreview();
-        // Its full search jumps the queue.
-        this.queue.focus(index, this.weights);
+    }
+
+    /** No gold deck: nothing in the preview from Best, its cores gone too. */
+    private void unselect() {
+        this.selectedKey = "";
+        this.goldCores = new ArrayList<>();
+    }
+
+    /**
+     * A core clicked in Best: into the gold deck. A plain click puts it in the
+     * first socket (replacing what is there), shift-click in the next empty
+     * socket. One of each kind, as in Vault.
+     */
+    private void clickCore(VaultAdapter.StatCore core, boolean shift) {
+        int sockets = this.goldSockets();
+        if (sockets == 0) {
+            return;
+        }
+        List<ItemStack> cores = new ArrayList<>(this.goldCores);
+        int at = -1;
+        for (int i = 0; i < cores.size(); i++) {
+            if (core.kind().equals(VaultAdapter.coreKind(cores.get(i)))) {
+                at = i;
+            }
+        }
+        if (shift) {
+            if (at >= 0 || cores.size() >= sockets) {
+                return;
+            }
+            cores.add(core.core());
+        } else if (cores.isEmpty()) {
+            cores.add(core.core());
+        } else {
+            if (at > 0) {
+                return;
+            }
+            cores.set(0, core.core());
+        }
+        OptimizerOverlay.click();
+        this.goldCores = cores;
+        this.strip.clearPreview();
+    }
+
+    /** A socket of the gold deck clicked: its core comes out. */
+    private void clickSocket(int socket) {
+        if (socket < this.goldCores.size()) {
+            OptimizerOverlay.click();
+            List<ItemStack> cores = new ArrayList<>(this.goldCores);
+            cores.remove(socket);
+            this.goldCores = cores;
+            this.strip.clearPreview();
+        }
+    }
+
+    /** Your Active deck's core trials (Vault's rules), for the Active box: their queue indices. */
+    List<Integer> activeCoreTrials() {
+        return this.coreSquares;
+    }
+
+    VaultAdapter.CoreTrial coreTrial(int index) {
+        return this.coreTrials.get(index);
+    }
+
+    /** A trial's gain over your Active deck as it is, as Best's squares show it. */
+    Gain trialGain(int index) {
+        SearchQueue.Deck activeDeck = this.active >= 0 ? this.queue.deck(this.active) : null;
+        Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
+        return gain(this.queue.deck(index), activeScore);
     }
 
     // ---- For the strip above the binder ----
@@ -693,46 +798,125 @@ final class BestPanel {
         font.draw(pose, font.plainSubstrByWidth("Gain = best layout vs " + against + ".", columnW - 12), x, y, GREY);
         y += 14;
 
-        // The squares.
-        int perRow = Math.max(1, (columnW - 2 * x + (PITCH_X - SQUARE)) / PITCH_X);
         Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
         String activeType = activeDeck == null ? "" : activeDeck.choice.type();
         int selected = this.selectedIndex();
-        for (int i = 0; i < this.squares.size(); i++) {
-            int index = this.squares.get(i);
-            SearchQueue.Deck deck = queue.deck(index);
-            boolean yours = deck.choice.type().equals(activeType) && !activeType.isEmpty();
-            this.drawSquare(pose, font, x + (i % perRow) * PITCH_X, y + (i / perRow) * PITCH_Y, index, deck.choice.icon(), yours,
-                activeScore, activeDeck, selected, mouseX, mouseY);
-        }
-        y += ((this.squares.size() + perRow - 1) / perRow) * PITCH_Y + 2;
+        int base = this.baseIndex();
 
-        // The legend: gold, and the blue dot.
+        // The deck types, in rows by the most sockets each can have; a row only when some type has that many.
+        java.util.TreeMap<Integer, List<Integer>> rows = new java.util.TreeMap<>();
+        for (int index : this.squares) {
+            rows.computeIfAbsent(Math.max(0, queue.deck(index).choice.sockets()), k -> new ArrayList<>()).add(index);
+        }
+        int labelW = 34;
+        int perRow = Math.max(1, (columnW - 2 * x - labelW + (PITCH_X - SQUARE)) / PITCH_X);
+        for (Map.Entry<Integer, List<Integer>> row : rows.entrySet()) {
+            font.draw(pose, row.getKey() + " core", x, y + 7, GREY);
+            List<Integer> types = row.getValue();
+            for (int i = 0; i < types.size(); i++) {
+                int index = types.get(i);
+                SearchQueue.Deck deck = queue.deck(index);
+                boolean yours = deck.choice.type().equals(activeType) && !activeType.isEmpty();
+                this.drawSquare(pose, font, x + labelW + (i % perRow) * PITCH_X, y + (i / perRow) * PITCH_Y, index, deck.choice.icon(), yours,
+                    activeScore, activeDeck, base, mouseX, mouseY);
+            }
+            y += ((types.size() + perRow - 1) / perRow) * PITCH_Y;
+        }
+        y += 2;
+
+        // The legend: gold, and the dot.
         int lx = x;
         lx += font.draw(pose, "Gold", lx, y, GOLD) - lx;
         lx += font.draw(pose, ": in the preview.  ", lx, y, GREY) - lx;
         lx += font.draw(pose, "Dot", lx, y, this.activeColour() & 0xFFFFFF) - lx;
         font.draw(pose, font.plainSubstrByWidth(": your deck's type.", Math.max(0, columnW - lx - 6)), lx, y, GREY);
-        y += 18;
+        y += 16;
 
-        // Cores: stat cores you carry or keep in the chest by the binder, tried in your Active deck.
-        int cx = font.draw(pose, "Cores", x, y, WHITE);
-        font.draw(pose, font.plainSubstrByWidth(" you carry, and in the chest by the binder", Math.max(0, columnW - cx - 6)), cx, y, GREY);
-        y += 12;
-        if (activeDeck == null) {
-            font.draw(pose, font.plainSubstrByWidth("No deck to try cores in.", columnW - 12), x, y, GREY);
-        } else if (this.coreSquares.isEmpty()) {
-            for (FormattedCharSequence line : font.split(new TextComponent(
-                "No stat cores your deck can take: it needs a free socket, or a core better than the one it has."), columnW - 12)) {
-                font.draw(pose, line, x, y, GREY);
-                y += 10;
-            }
+        // The gold deck's sockets: the cores picked for it. Click one to take it out.
+        int sockets = this.goldSockets();
+        if (base < 0) {
+            font.draw(pose, font.plainSubstrByWidth("Gold deck: pick a deck type above.", columnW - 12), x, y, GREY);
+            y += 14;
         } else {
-            for (int i = 0; i < this.coreSquares.size(); i++) {
-                int index = this.coreSquares.get(i);
-                this.drawSquare(pose, font, x + (i % perRow) * PITCH_X, y + (i / perRow) * PITCH_Y, index, this.coreTrials.get(index).core(), false,
-                    activeScore, activeDeck, selected, mouseX, mouseY);
+            VaultAdapter.DeckChoice choice = queue.deck(base).choice;
+            int gx = font.draw(pose, font.plainSubstrByWidth("Gold deck: " + typeName(choice), columnW - 90), x, y, GOLD);
+            int fewest = Math.max(0, choice.socketsMin());
+            String count = sockets == 0 ? "no sockets" : fewest < sockets ? fewest + "-" + sockets + " sockets" : sockets + (sockets == 1 ? " socket" : " sockets");
+            font.draw(pose, "  " + count, gx, y, GREY);
+            y += 12;
+            for (int i = 0; i < sockets; i++) {
+                int sx = x + i * PITCH_X;
+                boolean filled = i < this.goldCores.size();
+                boolean hover = inside(mouseX, mouseY, sx, y, SQUARE, SQUARE);
+                GuiComponent.fill(pose, sx, y, sx + SQUARE, y + SQUARE, filled ? BinderLayout.GOLD : hover ? 0xFF9A9AA8 : 0xFF55566A);
+                GuiComponent.fill(pose, sx + 1, y + 1, sx + SQUARE - 1, y + SQUARE - 1, filled ? 0xFF2A2B33 : 0xFF1C1D23);
+                if (filled) {
+                    this.renderItem(this.goldCores.get(i), sx + 3, y + 3, 1.0F);
+                    final int socket = i;
+                    this.regions.add(new Region(sx, y, SQUARE, SQUARE, () -> this.clickSocket(socket)));
+                }
+                if (hover) {
+                    if (filled) {
+                        List<Component> lines = new ArrayList<>(this.itemTooltip(this.goldCores.get(i)));
+                        lines.add(new TextComponent("§7Click to take it out."));
+                        this.tooltip = lines;
+                    } else {
+                        this.tooltip = List.of(new TextComponent("An empty socket"),
+                            new TextComponent("§7Click a core below to put one in (shift-click: the next empty socket)."));
+                    }
+                }
             }
+            if (sockets > 0) {
+                y += SQUARE + 6;
+            }
+        }
+
+        // Cores you carry or keep in the chest by the binder: only ever into the gold deck.
+        int cx = font.draw(pose, "Cores", x, y, WHITE);
+        font.draw(pose, font.plainSubstrByWidth(" into the gold deck: you carry, or in the chest", Math.max(0, columnW - cx - 6)), cx, y, GREY);
+        y += 12;
+        if (this.statCores.isEmpty()) {
+            font.draw(pose, font.plainSubstrByWidth("No stat cores in your inventory or the chest by the binder.", columnW - 12), x, y, GREY);
+            y += 12;
+        } else {
+            boolean usable = sockets > 0;
+            int corePerRow = Math.max(1, (columnW - 2 * x + (PITCH_X - SQUARE)) / PITCH_X);
+            for (int i = 0; i < this.statCores.size(); i++) {
+                VaultAdapter.StatCore core = this.statCores.get(i);
+                int sx = x + (i % corePerRow) * PITCH_X;
+                int sy = y + (i / corePerRow) * (SQUARE + 4);
+                boolean in = false;
+                for (ItemStack picked : this.goldCores) {
+                    in |= core.kind().equals(VaultAdapter.coreKind(picked));
+                }
+                boolean hover = inside(mouseX, mouseY, sx, sy, SQUARE, SQUARE);
+                GuiComponent.fill(pose, sx, sy, sx + SQUARE, sy + SQUARE, in ? BinderLayout.GOLD : hover && usable ? 0xFF9A9AA8 : 0xFF55566A);
+                GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xFF2A2B33);
+                this.renderItem(core.core(), sx + 3, sy + 3, 1.0F);
+                if (!usable) {
+                    // Greyed: no gold deck (or it has no sockets) to put it in.
+                    pose.pushPose();
+                    pose.translate(0.0, 0.0, 300.0);
+                    GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xA01A1B22);
+                    pose.popPose();
+                } else {
+                    this.regions.add(new Region(sx, sy, SQUARE, SQUARE, () -> this.clickCore(core, net.minecraft.client.gui.screens.Screen.hasShiftDown())));
+                }
+                if (hover) {
+                    List<Component> lines = new ArrayList<>(this.itemTooltip(core.core()));
+                    lines.add(new TextComponent("§8" + (core.fromChest() ? "In the chest by the binder." : "In your inventory.")));
+                    if (VaultAdapter.coreRollsSlots(core.core())) {
+                        lines.add(new TextComponent("§6Picks its slots at random when socketed: a real deck may differ."));
+                    }
+                    lines.add(new TextComponent(!usable ? (base < 0 ? "§7Pick a deck type above first." : "§7The gold deck has no sockets.")
+                        : in ? "§7In the gold deck. Click its socket to take it out." : "§7Click: into the first socket. Shift-click: the next empty one."));
+                    this.tooltip = lines;
+                }
+            }
+            y += ((this.statCores.size() + corePerRow - 1) / corePerRow) * (SQUARE + 4);
+            String hint = "Click: first socket. Shift-click: next empty one.";
+            this.small(pose, font, hint, x + font.width(hint) * 0.375F, y + 1, GREY);
+            y += 10;
         }
 
         this.drawJeiRow(pose, font, screen, mouseX, mouseY);
@@ -770,7 +954,7 @@ final class BestPanel {
         screen.renderComponentTooltip(pose, lines, mouseX, mouseY);
     }
 
-    private record Gain(String text, int colour, double value, boolean rough, boolean known) {
+    record Gain(String text, int colour, double value, boolean rough, boolean known) {
     }
 
     /** A deck type's gain over the Active deck: its best layout's score minus the Active deck's score as it is. */
@@ -817,21 +1001,13 @@ final class BestPanel {
         }
     }
 
-    /** What the preview is called: a deck type's name, or "Extended Deck + Crimson Core" for a core. */
+    /** What the gold deck is called: "The Treasure Deck", or "The Treasure Deck + Crimson Core" with cores. */
     private String previewName(int index) {
-        VaultAdapter.DeckChoice choice = this.queue.deck(index).choice;
-        if (!this.coreTrials.containsKey(index)) {
-            return typeName(choice);
-        }
-        String label = choice.label();
-        int colon = label.indexOf(": ");
-        label = colon >= 0 ? label.substring(colon + 2) : label;
-        return label.endsWith(" (chest)") ? label.substring(0, label.length() - " (chest)".length()) : label;
+        return typeName(this.queue.deck(index).choice);
     }
 
     private ItemStack previewIcon(int index) {
-        VaultAdapter.CoreTrial trial = this.coreTrials.get(index);
-        return trial != null ? trial.core() : this.queue.deck(index).choice.icon();
+        return this.queue.deck(index).choice.icon();
     }
 
     /**
@@ -1084,17 +1260,11 @@ final class BestPanel {
 
     private List<Component> squareTooltip(int index, SearchQueue.Deck deck, Gain gain, SearchQueue.Deck activeDeck, boolean selected) {
         List<Component> lines = new ArrayList<>();
-        VaultAdapter.CoreTrial trial = this.coreTrials.get(index);
-        if (trial != null) {
-            lines.addAll(this.mc.screen instanceof AbstractContainerScreen<?> screen ? screen.getTooltipFromItem(trial.core())
-                : List.of(trial.core().getHoverName()));
-            lines.add(new TextComponent("§8" + (trial.fromChest() ? "In the chest by the binder." : "In your inventory.")));
-            if (deck.choice.coreRollsSlots()) {
-                lines.add(new TextComponent("§6Picks its slots at random when socketed: yours may differ."));
-            }
-        } else {
-            lines.add(new TextComponent(typeName(deck.choice)));
-        }
+        lines.add(new TextComponent(typeName(deck.choice)));
+        int sockets = Math.max(0, deck.choice.sockets());
+        int fewest = Math.max(0, deck.choice.socketsMin());
+        lines.add(new TextComponent("§7" + (sockets == 0 ? "No sockets" : fewest < sockets
+            ? fewest + " to " + sockets + " sockets (rolled when crafted)" : sockets + (sockets == 1 ? " socket" : " sockets"))));
         if (deck.captureError != null) {
             lines.add(new TextComponent("§c" + deck.captureError));
         } else if (!gain.known()) {
@@ -1110,11 +1280,14 @@ final class BestPanel {
                 lines.add(new TextComponent("§8" + deck.fullAgree + " of " + deck.fullRuns + " runs agreed on the best."));
             }
         }
-        if (trial != null && gain.known()) {
-            lines.add(new TextComponent("§8That is your deck with this core socketed, in its best layout."));
-        }
+        lines.add(new TextComponent("§8That is an empty deck of this type, no cores, in its best layout."));
         lines.add(new TextComponent(selected ? "§7Click to hide the preview." : "§7Click to preview it beside your deck."));
         return lines;
+    }
+
+    /** An item's own tooltip, as the game shows it. */
+    List<Component> itemTooltip(ItemStack stack) {
+        return this.mc.screen instanceof AbstractContainerScreen<?> screen ? screen.getTooltipFromItem(stack) : List.of(stack.getHoverName());
     }
 
     /** "Preview: The Treasure Deck (24 slots, empty)" becomes "The Treasure Deck". */
@@ -1140,7 +1313,7 @@ final class BestPanel {
             pick = null;
         }
         this.scrollFor(this.selectedKey + (pick == null ? "" : "#" + pick.number()));
-        this.drawMarker(pose, screen, icon, BinderLayout.GOLD, "Previewing " + name, () -> this.selectedKey = "", mouseX, mouseY);
+        this.drawMarker(pose, screen, icon, BinderLayout.GOLD, "Previewing " + name, this::unselect, mouseX, mouseY);
 
         if (pick != null) {
             // The Best layouts box is on this deck: show the row picked there.
@@ -1402,7 +1575,7 @@ final class BestPanel {
     }
 
     /** Draws an item icon, scaled (1 = the usual 16 pixels). */
-    private void renderItem(ItemStack stack, int x, int y, float scale) {
+    void renderItem(ItemStack stack, int x, int y, float scale) {
         if (stack == null || stack.isEmpty()) {
             return;
         }

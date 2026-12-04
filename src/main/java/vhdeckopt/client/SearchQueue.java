@@ -281,6 +281,19 @@ final class SearchQueue {
         }
     }
 
+    /**
+     * Adds a deck to search while the queue runs (a deck type with cores picked
+     * in Best). Client thread. Returns its index; it is read and searched like
+     * the rest (make it the focus to have it searched first).
+     */
+    int add(VaultAdapter.DeckChoice choice) {
+        synchronized (this) {
+            int index = this.decks.size();
+            this.decks.add(new Deck(index, choice));
+            return index;
+        }
+    }
+
     /** The deck on screen, whose full search goes first. */
     int focusIndex() {
         return this.focus;
