@@ -12,7 +12,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextComponent;
-import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.item.ItemStack;
 import vhdeckopt.Network;
 import vhdeckopt.Weights;
@@ -23,30 +22,28 @@ import vhdeckopt.search.Shortlist;
 import vhdeckopt.vault.VaultAdapter;
 
 /**
- * The strip above the binder, about your Active deck (the one in the binder's
- * slot, else your equipped deck): its stats, its best layouts and Apply, and a
- * status column. Blue marks everything about the Active deck: the layout list,
- * the "Now -> #n" column and a layout of it shown in the preview.
+ * The strip above the binder: a box above each deck, and the stats above the
+ * binder itself.
  *
- * Stats: the weights and caps every search uses, saved for both panels. "All"
- * lists every stat a card can give; "Active" only the weighted ones your deck
- * or the selected layout has (the default once any weight has been set). Stats that are not numbers, like an
- * ability's level, are left out here and in scoring. A changed weight or cap
- * lights Re-run; nothing searches again until you press it.
+ * Preview layouts (gold), above the preview: the best three layouts of the
+ * deck type or core trial picked in Best, with their gains over your Active
+ * deck as it is. The picked row (#1 to start) is the one in the preview. Its
+ * Apply is always greyed: you craft that deck, or socket that core, yourself.
  *
- * Best layouts: your deck as it is, then up to three better layouts. Clicking
- * one shows it in the preview beside Vault's deck area, in blue, with every
- * slot that changes outlined; Vault's own deck area is left alone and always
- * shows the deck as it is. Apply moves the cards for the picked layout (#1 if
- * none is picked), after a second click to confirm, and only for the deck in
- * the binder's slot: never while a deck type is previewed.
+ * Active layouts (the Active deck's colour), above Vault's deck area: your
+ * deck as it is, then up to three better layouts. Clicking one shows it in
+ * the preview spot, every slot that changes outlined; Vault's own deck area
+ * always shows the deck as it is. Apply moves the cards for the picked layout
+ * (#1 if none is picked), after a second click to confirm. Whichever box was
+ * clicked last has the preview spot.
  *
- * The square at the box's top right switches it between the Active deck and
- * the gold preview deck (a deck type or core picked in Best). Gold lists the
- * preview deck's best three layouts against your Active deck as it is (the
- * Now row and column); picking one shows it in the preview. Apply stays
- * greyed in gold. Picking a gold square switches to gold, hiding it switches
- * back.
+ * Stats, above the binder: the weights and caps every search uses, and a
+ * value column for each deck (Active: now, and the layout Apply would use;
+ * Preview: its picked layout). "All" lists every stat a card can give;
+ * "Active" the ones you have weighted plus any either deck has. Stats that
+ * are not numbers, like an ability's level, are left out here and in
+ * scoring. A changed weight or cap lights Re-run; nothing searches again
+ * until you press it.
  */
 final class ActiveStrip {
     private static final int WHITE = 0xFFFFFF;
@@ -62,8 +59,10 @@ final class ActiveStrip {
     private static final int KEY_ENTER = 257;
     private static final int KEY_KEYPAD_ENTER = 335;
     private static final int KEY_BACKSPACE = 259;
+    /** The binder's own columns start 50 across from its corner point; the stats sit above them. */
+    private static final int STATS_LEFT = 52;
 
-    /** Whether the stats list shows every stat (true) or only weighted ones; decided the first time, then kept. */
+    /** Whether the stats list shows every stat (true) or only the active ones; null until first decided. */
     private static Boolean showAll;
 
     private record Region(int x, int y, int w, int h, Runnable action) {
@@ -72,38 +71,200 @@ final class ActiveStrip {
         }
     }
 
-    /** A layout of the Active deck: its cards per slot, its totals, the game's wording, and how many slots change. */
+    /** A layout of a deck: its cards per slot, its totals, the game's wording, and how many slots change. */
     private record View(int[] layout, double[] totals, Map<String, String> display, int changes) {
     }
 
-    /** In gold mode: the preview deck's picked layout (#1 unless another row is picked), for the preview. */
+    /** In the Preview box: its picked layout (#1 unless another row is picked), for the preview. */
     record GoldPick(int deck, int[] layout, List<Component> text, int number, double gain, boolean rough) {
     }
 
-    /** What the preview shows for a picked layout of your deck. */
+    /** What the preview shows for a picked layout of your Active deck. */
     record LayoutPreview(VaultAdapter.DeckProblem problem, int[] layout, int[] current, List<Component> text, ItemStack icon,
                          int number, double gain, int moves) {
+    }
+
+    /**
+     * One box's layouts. The Active box: row 0 is the deck as it is, then the
+     * better layouts. The Preview box: row 0 is your Active deck as it is (the
+     * gains are measured from it, but it is not listed), then the preview
+     * deck's best three, better than yours or not.
+     */
+    private final class Box {
+        final boolean gold;
+        SearchQueue shownQueue;
+        int shownSubject = -1;
+        int shownVersion = -1;
+        VaultAdapter.DeckProblem problem;
+        VaultAdapter.Evaluator evaluator;
+        Scoring scoring;
+        final List<View> views = new ArrayList<>();
+        /** The picked row (1 to 3), or 0 for none (the Preview box always has one once it has layouts). */
+        int selected;
+        int hiddenTies;
+        String error;
+        int textFor = -1;
+        int textVersion = -1;
+        List<Component> text = List.of();
+        /** Preview box: your Active deck as it is, in its own stats, and the scoring for it. */
+        double[] nowTotals;
+        VaultAdapter.DeckProblem nowProblem;
+        Scoring nowScoring;
+
+        Box(boolean gold) {
+            this.gold = gold;
+        }
+
+        void reset() {
+            this.shownQueue = null;
+            this.shownSubject = -1;
+            this.shownVersion = -1;
+            this.problem = null;
+            this.views.clear();
+            this.selected = 0;
+            this.textFor = -1;
+            this.error = null;
+            this.nowTotals = null;
+            this.nowProblem = null;
+            this.nowScoring = null;
+        }
+
+        /** Picks up the deck once it is read, and its layouts whenever the search has new ones. */
+        void collect(SearchQueue queue, int subject, SearchQueue.Deck mine) {
+            if (queue != this.shownQueue || (subject != this.shownSubject && this.shownSubject >= 0)) {
+                this.reset();
+                this.shownQueue = queue;
+            }
+            if (queue == null || subject < 0) {
+                return;
+            }
+            SearchQueue.Deck deck = queue.deck(subject);
+            if (!deck.captured() || (this.gold && mine != null && !mine.captured())) {
+                return;
+            }
+            if (this.problem != deck.problem || subject != this.shownSubject) {
+                this.shownSubject = subject;
+                this.selected = 0;
+                this.textFor = -1;
+                this.problem = deck.problem;
+                this.evaluator = deck.viewEvaluator;
+                if (this.gold && mine != null) {
+                    this.nowProblem = mine.problem;
+                    this.nowTotals = mine.viewEvaluator.totals(mine.problem.current());
+                } else {
+                    this.nowProblem = null;
+                    this.nowTotals = null;
+                }
+                this.rebuildScoring();
+                this.shownVersion = -1;
+                if (!this.gold) {
+                    ActiveStrip.this.applyArmed = false;
+                }
+            }
+            if (deck.version == this.shownVersion) {
+                return;
+            }
+            this.shownVersion = deck.version;
+            this.views.clear();
+            this.hiddenTies = 0;
+            this.error = null;
+            if (!this.gold) {
+                ActiveStrip.this.applyArmed = false;
+            }
+            int[] now = this.problem.current();
+            try {
+                this.views.add(this.gold ? this.yoursNow(mine) : view(this.evaluator, this.problem, now));
+                List<Annealer.Result> results = deck.best();
+                if (results != null) {
+                    // Preview: its best three, better than yours or not.
+                    double currentScore = this.gold || !deck.currentMeetsTargets ? Double.NEGATIVE_INFINITY : this.nowScore();
+                    List<Shortlist.Entry<int[]>> entries = new ArrayList<>();
+                    for (Annealer.Result result : results) {
+                        int[] layout = result.layout();
+                        entries.add(new Shortlist.Entry<>(layout, this.scoring.score(this.evaluator.totals(layout)), changes(layout, now)));
+                    }
+                    Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, MAX_LAYOUTS);
+                    this.hiddenTies = outcome.hiddenTies();
+                    for (int[] layout : outcome.better()) {
+                        this.views.add(view(this.evaluator, this.problem, layout));
+                    }
+                }
+            } catch (RuntimeException e) {
+                this.error = "Could not show the layouts: " + e;
+            }
+            if (this.selected >= this.views.size()) {
+                this.selected = 0;
+            }
+            if (this.gold && this.selected == 0 && this.views.size() > 1) {
+                this.selected = 1;
+            }
+        }
+
+        /** The Preview box's row 0: your Active deck as it is, its stats moved over by name (a stat it lacks is 0). */
+        private View yoursNow(SearchQueue.Deck mine) {
+            List<String> keys = this.problem.attributeKeys();
+            double[] totals = new double[keys.size()];
+            Map<String, String> display = Map.of();
+            if (mine != null && this.nowTotals != null) {
+                List<String> mineKeys = mine.problem.attributeKeys();
+                for (int i = 0; i < keys.size(); i++) {
+                    int at = mineKeys.indexOf(keys.get(i));
+                    totals[i] = at >= 0 ? this.nowTotals[at] : 0.0;
+                }
+                display = mine.viewEvaluator.display(mine.problem.current());
+            }
+            return new View(this.problem.current().clone(), totals, display, 0);
+        }
+
+        /** The score the gains are measured from: your Active deck as it is. */
+        double nowScore() {
+            if (this.gold) {
+                return this.nowScoring == null || this.nowTotals == null ? 0.0 : this.nowScoring.score(this.nowTotals);
+            }
+            return this.views.isEmpty() ? 0.0 : this.scoring.score(this.views.get(0).totals());
+        }
+
+        /** The row Apply, the preview and the value column go by: the picked one, else #1, else none (0). */
+        int target() {
+            return this.selected > 0 && this.selected < this.views.size() ? this.selected : this.views.size() > 1 ? 1 : 0;
+        }
+
+        boolean ready() {
+            return this.problem != null && !this.views.isEmpty();
+        }
+
+        void refreshText(View view) {
+            if (this.textFor != this.selected || this.textVersion != this.shownVersion) {
+                this.textFor = this.selected;
+                this.textVersion = this.shownVersion;
+                try {
+                    this.text = this.evaluator.deckText(view.layout());
+                } catch (RuntimeException e) {
+                    this.text = List.of(new TextComponent("Could not build the deck's text: " + e));
+                }
+            }
+        }
+
+        void rebuildScoring() {
+            if (this.problem != null) {
+                this.scoring = ActiveStrip.this.scoringFor(this.problem);
+            }
+            if (this.nowProblem != null) {
+                this.nowScoring = ActiveStrip.this.scoringFor(this.nowProblem);
+            }
+        }
     }
 
     private final Minecraft mc = Minecraft.getInstance();
     private final BestPanel owner;
     private final List<Region> regions = new ArrayList<>();
-    private final List<View> views = new ArrayList<>();
+    private final Box active = new Box(false);
+    private final Box preview = new Box(true);
 
-    private SearchQueue shownQueue;
-    private int shownVersion = -1;
-    private VaultAdapter.DeckProblem problem;
-    private VaultAdapter.Evaluator evaluator;
-    private Scoring scoring;
+    /** The deck the stats list was ordered for, and its numeric stats in name order. */
+    private VaultAdapter.DeckProblem orderFor;
     private List<Integer> numericOrder = List.of();
-    /** The layout shown in the preview (1 to 3), or 0 for none. */
-    private int selected;
-    private int textFor = -1;
-    private int textVersion = -1;
-    private List<Component> selectedText = List.of();
-    private int hiddenTies;
     private int scroll;
-    private String error;
 
     private String editKey;
     private boolean editCap;
@@ -118,237 +279,87 @@ final class ActiveStrip {
     /** Where the tooltip's right edge goes (left of the button it is about), or null to follow the mouse. */
     private Integer tooltipRight;
 
-    /** Whether the Best layouts box is on the gold preview deck rather than the Active deck. */
-    private boolean gold;
-    /** Best's preview key last seen: a new pick switches to gold, none switches back. */
-    private String seenKey = "";
-    /** The deck the box shows (Active or gold), and whether it was shown in gold. */
-    private int shownSubject = -1;
-    private boolean shownGold;
-    /** In gold mode: your Active deck as it is, in its own stats, and the scoring for it. */
-    private double[] nowTotals;
-    private Scoring nowScoring;
-
     ActiveStrip(BestPanel owner) {
         this.owner = owner;
     }
 
-    /** A new search started: forget the old deck's layouts. */
+    /** A new search started: forget the old decks' layouts. */
     void reset() {
-        this.shownQueue = null;
-        this.shownVersion = -1;
-        this.problem = null;
-        this.views.clear();
-        this.selected = 0;
-        this.textFor = -1;
+        this.active.reset();
+        this.preview.reset();
         this.applyArmed = false;
         this.editKey = null;
     }
 
     // ---- Keeping up with the search ----
 
-    /** Picks up the Active deck once it is read, and its layouts whenever the search has new ones. */
     private void collect() {
         SearchQueue queue = this.owner.queue();
-        int active = this.owner.activeIndex();
-        if (queue != this.shownQueue) {
-            this.reset();
-            this.shownQueue = queue;
-        }
-        String key = this.owner.selectedKey();
-        if (!key.equals(this.seenKey)) {
-            this.seenKey = key;
-            this.gold = !key.isEmpty();
-        }
-        int goldIndex = this.owner.selectedIndex();
-        if (this.gold && goldIndex < 0 && queue != null) {
-            this.gold = false;
-        }
-        int subject = this.gold ? goldIndex : active;
-        if (queue == null || subject < 0) {
-            return;
-        }
-        if (queue.focusIndex() != subject) {
-            // Whatever the Best layouts box shows is searched first.
-            queue.focus(subject, this.owner.weights());
-        }
-        SearchQueue.Deck deck = queue.deck(subject);
-        if (!deck.captured()) {
-            return;
-        }
-        SearchQueue.Deck mine = active >= 0 ? queue.deck(active) : null;
-        if (this.gold && mine != null && !mine.captured()) {
-            return;
-        }
-        if (this.problem != deck.problem || subject != this.shownSubject || this.gold != this.shownGold) {
-            this.shownSubject = subject;
-            this.shownGold = this.gold;
-            this.selected = 0;
-            this.textFor = -1;
-            this.applyArmed = false;
-            this.problem = deck.problem;
-            this.evaluator = deck.viewEvaluator;
-            if (this.gold && mine != null) {
-                this.nowTotals = mine.viewEvaluator.totals(mine.problem.current());
-                this.nowScoring = this.scoringFor(mine.problem);
-            } else {
-                this.nowTotals = null;
-                this.nowScoring = null;
-            }
-            this.rebuildScoring();
-            List<String> keys = this.problem.attributeKeys();
-            List<Integer> order = new ArrayList<>();
-            for (int i = 0; i < keys.size(); i++) {
-                if (this.problem.isNumeric(i)) {
-                    order.add(i);
-                }
-            }
-            order.sort(Comparator.comparing(i -> OptimizerOverlay.pretty(keys.get(i))));
-            this.numericOrder = order;
-            if (showAll == null) {
-                // First time: every stat, until some weight has been set.
-                showAll = !this.owner.weights().anySet();
-            }
-            this.shownVersion = -1;
-        }
-        if (deck.version == this.shownVersion) {
-            return;
-        }
-        this.shownVersion = deck.version;
-        this.views.clear();
-        this.hiddenTies = 0;
-        this.error = null;
-        this.applyArmed = false;
-        int[] now = this.problem.current();
-        try {
-            this.views.add(this.gold ? this.yoursNow(mine) : this.view(now));
-            List<Annealer.Result> results = deck.best();
-            if (results != null) {
-                // Gold: the preview deck's best three, better than yours or not.
-                double currentScore = this.gold || !deck.currentMeetsTargets ? Double.NEGATIVE_INFINITY : this.nowScore();
-                List<Shortlist.Entry<int[]>> entries = new ArrayList<>();
-                for (Annealer.Result result : results) {
-                    int[] layout = result.layout();
-                    entries.add(new Shortlist.Entry<>(layout, this.scoring.score(this.evaluator.totals(layout)), changes(layout, now)));
-                }
-                Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, MAX_LAYOUTS);
-                this.hiddenTies = outcome.hiddenTies();
-                for (int[] layout : outcome.better()) {
-                    this.views.add(this.view(layout));
-                }
-            }
-        } catch (RuntimeException e) {
-            this.error = "Could not show the layouts: " + e;
-        }
-        if (this.selected >= this.views.size()) {
-            this.selected = 0;
-        }
-        if (this.gold && this.selected == 0 && this.views.size() > 1) {
-            this.selected = 1;
-        }
-    }
-
-    /**
-     * Gold mode's Now row: your Active deck as it is, its stats moved over to
-     * the preview deck's list by name (a stat it lacks shows as 0).
-     */
-    private View yoursNow(SearchQueue.Deck mine) {
-        List<String> keys = this.problem.attributeKeys();
-        double[] totals = new double[keys.size()];
-        Map<String, String> display = Map.of();
-        if (mine != null && this.nowTotals != null) {
-            List<String> mineKeys = mine.problem.attributeKeys();
-            for (int i = 0; i < keys.size(); i++) {
-                int at = mineKeys.indexOf(keys.get(i));
-                totals[i] = at >= 0 ? this.nowTotals[at] : 0.0;
-            }
-            display = mine.viewEvaluator.display(mine.problem.current());
-        }
-        return new View(this.problem.current().clone(), totals, display, 0);
-    }
-
-    /** The score the gains are measured from: your Active deck as it is. */
-    private double nowScore() {
-        if (this.gold) {
-            return this.nowScoring == null || this.nowTotals == null ? 0.0 : this.nowScoring.score(this.nowTotals);
-        }
-        return this.views.isEmpty() ? 0.0 : this.scoring.score(this.views.get(0).totals());
-    }
-
-    /** In gold mode: the picked layout of the preview deck, or null (not gold, or nothing found yet). */
-    GoldPick goldPick() {
-        if (!this.gold || this.problem == null || this.selected <= 0 || this.selected >= this.views.size()) {
-            return null;
-        }
-        View view = this.views.get(this.selected);
-        this.refreshText(view);
-        SearchQueue queue = this.owner.queue();
-        boolean rough = queue == null || queue.deck(this.shownSubject).full == null;
-        return new GoldPick(this.shownSubject, view.layout(), this.selectedText, this.selected,
-            this.scoring.score(view.totals()) - this.nowScore(), rough);
-    }
-
-    private void refreshText(View view) {
-        if (this.textFor != this.selected || this.textVersion != this.shownVersion) {
-            this.textFor = this.selected;
-            this.textVersion = this.shownVersion;
-            try {
-                this.selectedText = this.evaluator.deckText(view.layout());
-            } catch (RuntimeException e) {
-                this.selectedText = List.of(new TextComponent("Could not build the deck's text: " + e));
+        int activeIndex = this.owner.activeIndex();
+        int goldIndex = queue == null ? -1 : this.owner.selectedIndex();
+        if (queue != null) {
+            // What you picked last is searched first: the gold deck, else your Active deck.
+            int focus = goldIndex >= 0 ? goldIndex : activeIndex;
+            if (focus >= 0 && queue.focusIndex() != focus) {
+                queue.focus(focus, this.owner.weights());
             }
         }
-    }
-
-    /** Flips the box between the Active deck and the gold preview deck (only with a gold deck picked). */
-    private void toggleGold() {
-        if (this.owner.selectedIndex() < 0) {
-            return;
+        SearchQueue.Deck mine = queue != null && activeIndex >= 0 ? queue.deck(activeIndex) : null;
+        this.active.collect(queue, activeIndex, null);
+        this.preview.collect(queue, goldIndex, mine);
+        if (showAll == null && (this.active.problem != null || this.preview.problem != null)) {
+            // First time: every stat, until some weight has been set.
+            showAll = !this.owner.weights().anySet();
         }
-        this.gold = !this.gold;
     }
 
-    /** The layout Apply and the Now column go by: the picked one, else #1, else your deck as it is (0). */
-    private int target() {
-        return this.selected > 0 && this.selected < this.views.size() ? this.selected : this.views.size() > 1 ? 1 : 0;
-    }
-
-    /** The picked layout for the preview, or null when none is picked. */
+    /** Picked in Active layouts: the layout for the preview spot, or null when none is picked there. */
     LayoutPreview preview() {
-        if (this.gold || this.selected <= 0 || this.selected >= this.views.size() || this.problem == null) {
+        Box box = this.active;
+        if (box.selected <= 0 || box.selected >= box.views.size() || box.problem == null) {
             return null;
         }
-        View view = this.views.get(this.selected);
-        this.refreshText(view);
-        double gain = this.scoring.score(view.totals()) - this.nowScore();
-        ItemStack icon = this.owner.queue() == null || this.owner.activeIndex() < 0 ? ItemStack.EMPTY
-            : this.owner.queue().deck(this.owner.activeIndex()).choice.icon();
-        return new LayoutPreview(this.problem, view.layout(), this.problem.current(), this.selectedText, icon, this.selected, gain, view.changes());
+        View view = box.views.get(box.selected);
+        box.refreshText(view);
+        double gain = box.scoring.score(view.totals()) - box.nowScore();
+        SearchQueue queue = this.owner.queue();
+        ItemStack icon = queue == null || this.owner.activeIndex() < 0 ? ItemStack.EMPTY : queue.deck(this.owner.activeIndex()).choice.icon();
+        return new LayoutPreview(box.problem, view.layout(), box.problem.current(), box.text, icon, box.selected, gain, view.changes());
     }
 
-    /** Hides a layout preview: a deck type is being previewed instead. */
+    /** Hides the Active layout in the preview spot (a deck type was picked, or the marker clicked). */
     void clearPreview() {
-        this.selected = 0;
+        this.active.selected = 0;
     }
 
-    private void pick(int index) {
-        if (this.gold) {
-            // Gold: the preview always shows one of the preview deck's layouts; your deck's row picks nothing.
-            if (index > 0) {
-                this.selected = index;
-            }
-            return;
+    /** The Preview box's picked layout, or null (no gold deck, or nothing found yet). */
+    GoldPick goldPick() {
+        Box box = this.preview;
+        if (box.problem == null || box.selected <= 0 || box.selected >= box.views.size()) {
+            return null;
         }
-        if (index == 0 || index == this.selected) {
-            this.selected = 0;
-        } else {
-            this.selected = index;
-            this.owner.clearTypePreview();
+        View view = box.views.get(box.selected);
+        box.refreshText(view);
+        SearchQueue queue = this.owner.queue();
+        boolean rough = queue == null || queue.deck(box.shownSubject).full == null;
+        return new GoldPick(box.shownSubject, view.layout(), box.text, box.selected, box.scoring.score(view.totals()) - box.nowScore(), rough);
+    }
+
+    private void pickActive(int index) {
+        Box box = this.active;
+        box.selected = index == 0 || index == box.selected ? 0 : index;
+    }
+
+    private void pickPreview(int index) {
+        if (index > 0) {
+            this.preview.selected = index;
+            // The preview spot goes back to the gold deck.
+            this.active.selected = 0;
         }
     }
 
-    private View view(int[] layout) {
-        return new View(layout.clone(), this.evaluator.totals(layout), this.evaluator.display(layout), changes(layout, this.problem.current()));
+    private static View view(VaultAdapter.Evaluator evaluator, VaultAdapter.DeckProblem problem, int[] layout) {
+        return new View(layout.clone(), evaluator.totals(layout), evaluator.display(layout), changes(layout, problem.current()));
     }
 
     private static int changes(int[] layout, int[] current) {
@@ -361,19 +372,7 @@ final class ActiveStrip {
         return changes;
     }
 
-    /** The scoring the list is shown with: the current weights and caps, numbers only. */
-    private void rebuildScoring() {
-        if (this.problem == null) {
-            return;
-        }
-        this.scoring = this.scoringFor(this.problem);
-        SearchQueue queue = this.owner.queue();
-        int active = this.owner.activeIndex();
-        if (this.gold && queue != null && active >= 0 && queue.deck(active).captured()) {
-            this.nowScoring = this.scoringFor(queue.deck(active).problem);
-        }
-    }
-
+    /** The scoring the boxes are shown with: the current weights and caps, numbers only. */
     private Scoring scoringFor(VaultAdapter.DeckProblem problem) {
         List<String> keys = problem.attributeKeys();
         double[] weights = new double[keys.size()];
@@ -417,7 +416,7 @@ final class ActiveStrip {
     /** Mouse wheel over the stats list scrolls it. */
     boolean scroll(double delta, double mouseX, double mouseY, AbstractContainerScreen<?> screen) {
         int x = this.statsX(screen);
-        if (mouseX >= x && mouseX < x + this.statsW() && mouseY >= 0 && mouseY < this.bottom(screen)) {
+        if (mouseX >= x && mouseX < x + this.statsW(screen) && mouseY >= 0 && mouseY < this.bottom(screen)) {
             this.scroll -= (int) Math.signum(delta) * 2;
             return true;
         }
@@ -492,7 +491,8 @@ final class ActiveStrip {
 
     private void weightsChanged() {
         this.owner.weightsChanged();
-        this.rebuildScoring();
+        this.active.rebuildScoring();
+        this.preview.rebuildScoring();
     }
 
     private void apply(View view) {
@@ -504,8 +504,9 @@ final class ActiveStrip {
         this.applying = true;
         this.notice = "Asking the server to move the cards...";
         this.noticeGood = true;
-        Network.CHANNEL.sendToServer(new Network.Apply(this.owner.menu().containerId, this.problem.where(),
-            this.problem.wanted(this.problem.current()), this.problem.wanted(view.layout())));
+        VaultAdapter.DeckProblem problem = this.active.problem;
+        Network.CHANNEL.sendToServer(new Network.Apply(this.owner.menu().containerId, problem.where(),
+            problem.wanted(problem.current()), problem.wanted(view.layout())));
     }
 
     void applyResult(boolean applied, String text) {
@@ -520,24 +521,27 @@ final class ActiveStrip {
 
     // ---- Where the panes go ----
 
+    /** The Preview box: above the preview, the same width. */
+    private int previewBoxX(AbstractContainerScreen<?> screen) {
+        return BinderLayout.previewLeft(screen);
+    }
+
+    /** The Active box: above Vault's deck area and stats box, the same width. */
+    private int activeBoxX(AbstractContainerScreen<?> screen) {
+        return screen.getGuiLeft() + BinderLayout.STATS_LEFT;
+    }
+
+    private int boxW() {
+        return BinderLayout.PREVIEW_W;
+    }
+
+    /** The stats: above the binder, to the screen's edge. */
     private int statsX(AbstractContainerScreen<?> screen) {
-        return BinderLayout.previewLeft(screen) + 4;
+        return screen.getGuiLeft() + STATS_LEFT;
     }
 
-    private int statsW() {
-        return 198;
-    }
-
-    private int layoutsX(AbstractContainerScreen<?> screen) {
-        return this.statsX(screen) + this.statsW() + 8;
-    }
-
-    private int layoutsW() {
-        return 182;
-    }
-
-    private int statusX(AbstractContainerScreen<?> screen) {
-        return this.layoutsX(screen) + this.layoutsW() + 8;
+    private int statsW(AbstractContainerScreen<?> screen) {
+        return screen.width - BinderLayout.MARGIN - this.statsX(screen);
     }
 
     /** The bottom of the strip, just above Vault's page tabs. */
@@ -554,9 +558,9 @@ final class ActiveStrip {
         this.tooltip = null;
         this.tooltipRight = null;
         Font font = this.mc.font;
+        this.drawPreviewBox(pose, font, screen, mouseX, mouseY);
+        this.drawActiveBox(pose, font, screen, mouseX, mouseY);
         this.drawStats(pose, font, screen, mouseX, mouseY);
-        this.drawLayouts(pose, font, screen, mouseX, mouseY);
-        this.drawStatus(pose, font, screen);
     }
 
     List<Component> tooltip() {
@@ -577,9 +581,280 @@ final class ActiveStrip {
         return false;
     }
 
+    /** For the status icon in the bottom row: what has been read and how far the search has got. */
+    List<Component> statusLines() {
+        List<Component> lines = new ArrayList<>();
+        lines.add(new TextComponent("Status"));
+        BinderCache cache = this.owner.cache();
+        lines.add(new TextComponent("§7" + (cache.whole() ? "Read the whole binder: " + cache.size() + " cards."
+            : ClientHooks.serverSendsBinder() ? "Reading the binder: " + cache.size() + " cards so far."
+            : "Binder pages seen: " + cache.pagesSeen() + "/" + VaultAdapter.binderPages(this.owner.menu()) + ". Flip pages to read the rest.")));
+        if (this.owner.decksRead() != null) {
+            lines.add(new TextComponent("§7" + this.owner.decksRead()));
+        }
+        String where = ClientHooks.chestWhere(this.owner.menu());
+        if (where != null && !where.isEmpty()) {
+            lines.add(new TextComponent("§7Cores from " + where + "."));
+        }
+        SearchQueue queue = this.owner.queue();
+        if (queue != null) {
+            int n = queue.decks().size();
+            lines.add(new TextComponent("§7Searched: quick " + queue.quickDoneCount() + "/" + n + ", full " + queue.fullDoneCount() + "/" + n + "."));
+        }
+        if (this.notice != null) {
+            lines.add(new TextComponent((this.noticeGood ? "§a" : "§c") + this.notice));
+        }
+        return lines;
+    }
+
+    /** A box's frame, in its deck's colour. */
+    private static void frame(PoseStack pose, int x, int top, int w, int bottom, int colour) {
+        GuiComponent.fill(pose, x, top, x + w, top + 1, colour);
+        GuiComponent.fill(pose, x, bottom - 1, x + w, bottom, colour);
+        GuiComponent.fill(pose, x, top, x + 1, bottom, colour);
+        GuiComponent.fill(pose, x + w - 1, top, x + w, bottom, colour);
+    }
+
+    /** A search's progress bar, for a deck whose full search is not done. */
+    private static void progress(PoseStack pose, Font font, int x, int y, int w, SearchQueue.Deck deck, boolean rough) {
+        double done = deck.fullProgress();
+        GuiComponent.fill(pose, x, y + 1, x + w, y + 9, 0xFF2B2B33);
+        GuiComponent.fill(pose, x, y + 1, x + (int) (w * Math.min(1.0, done)), y + 9, 0xFF3A7F94);
+        String status = !deck.fullRunning() ? "Waiting for a search thread"
+            : "Searching " + (int) (done * 100) + "%" + (rough ? ", rough so far" : "");
+        font.draw(pose, font.plainSubstrByWidth(status, w - 4), x + 3, y + 1, WHITE);
+    }
+
+    /** Preview layouts, in gold, above the preview: the gold deck's best three; Apply always greyed. */
+    private void drawPreviewBox(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
+        Box box = this.preview;
+        int left = this.previewBoxX(screen);
+        int top = 2;
+        int bottom = this.bottom(screen);
+        frame(pose, left, top, this.boxW(), bottom, BinderLayout.GOLD);
+        int x = left + 5;
+        int w = this.boxW() - 10;
+        int y = top + 5;
+        font.draw(pose, "Preview layouts", x, y, GOLD);
+        y += 11;
+        SearchQueue queue = this.owner.queue();
+        int gold = queue == null ? -1 : this.owner.selectedIndex();
+        String why;
+        if (gold < 0) {
+            font.draw(pose, font.plainSubstrByWidth("Pick a deck type in Best.", w), x, y, GREY);
+            why = "Pick a deck type in Best to see its layouts here.";
+        } else {
+            boolean core = this.owner.selectedKey().startsWith("core:");
+            why = core ? "A core trial: socket the core at an anvil yourself, then use Apply in the Active box."
+                : "A deck you don't have: craft it and put it in the binder's slot, then use Apply in the Active box.";
+            font.draw(pose, font.plainSubstrByWidth("for " + this.owner.selectedName(), w), x, y, GREY);
+            y += 11;
+            SearchQueue.Deck deck = queue.deck(gold);
+            if (!box.ready() || box.shownSubject != gold) {
+                font.draw(pose, font.plainSubstrByWidth(deck.captureError != null ? deck.captureError : "Reading the deck...", w), x, y, GREY);
+            } else {
+                double nowScore = box.nowScore();
+                this.small(pose, font, "gains vs your Active deck (" + OptimizerOverlay.number(nowScore) + ")", x, y, DIM, w);
+                y += 11;
+                for (int i = 1; i < box.views.size(); i++) {
+                    View view = box.views.get(i);
+                    boolean hover = inside(mouseX, mouseY, x - 2, y - 1, w + 4, ROW);
+                    boolean picked = i == box.selected;
+                    if (picked || hover) {
+                        GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? (GOLD | 0x40000000) : 0x20FFFFFF);
+                    }
+                    double score = box.scoring.score(view.totals());
+                    double gain = score - nowScore;
+                    font.draw(pose, "#" + i, x, y, WHITE);
+                    String scoreText = OptimizerOverlay.number(score);
+                    font.draw(pose, scoreText, x + 78 - font.width(scoreText), y, WHITE);
+                    font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, y, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                    final int index = i;
+                    this.regions.add(new Region(x - 2, y - 1, w + 4, ROW, () -> this.pickPreview(index)));
+                    if (hover) {
+                        this.tooltip = List.of(new TextComponent(picked && this.active.selected == 0 ? "In the preview." : "Click to see it in the preview."));
+                    }
+                    y += ROW;
+                }
+                if (deck.full == null) {
+                    progress(pose, font, x, y, w, deck, box.views.size() > 1);
+                    y += ROW;
+                } else if (box.views.size() == 1) {
+                    font.draw(pose, "No layouts found for it.", x, y, GREY);
+                    y += ROW;
+                }
+                if (box.error != null) {
+                    font.draw(pose, font.plainSubstrByWidth(box.error, w), x, bottom - 36, RED);
+                }
+            }
+        }
+        this.greyApply(pose, font, x, bottom - 24, w, why, mouseX, mouseY);
+    }
+
+    /** Active layouts, in the Active deck's colour, above Vault's deck area: the deck as it is, better layouts, Apply. */
+    private void drawActiveBox(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
+        Box box = this.active;
+        int colour = this.owner.activeColour();
+        int left = this.activeBoxX(screen);
+        int top = 2;
+        int bottom = this.bottom(screen);
+        frame(pose, left, top, this.boxW(), bottom, colour);
+        int x = left + 5;
+        int w = this.boxW() - 10;
+        int y = top + 5;
+        font.draw(pose, "Active layouts", x, y, colour & 0xFFFFFF);
+        y += 11;
+        SearchQueue queue = this.owner.queue();
+        int activeIndex = this.owner.activeIndex();
+        if (queue == null || activeIndex < 0) {
+            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : "No deck in the slot, none equipped.", w), x, y, GREY);
+            this.greyApply(pose, font, x, bottom - 24, w, "No Active deck.", mouseX, mouseY);
+            return;
+        }
+        SearchQueue.Deck deck = queue.deck(activeIndex);
+        font.draw(pose, font.plainSubstrByWidth("for " + this.owner.activeDescription(), w), x, y, GREY);
+        y += 14;
+        if (!box.ready()) {
+            font.draw(pose, font.plainSubstrByWidth(deck.captureError != null ? deck.captureError : "Reading your deck...", w), x, y, GREY);
+            this.greyApply(pose, font, x, bottom - 24, w, "Reading your deck...", mouseX, mouseY);
+            return;
+        }
+        double currentScore = box.nowScore();
+        for (int i = 0; i < box.views.size(); i++) {
+            View view = box.views.get(i);
+            boolean hover = inside(mouseX, mouseY, x - 2, y - 1, w + 4, ROW);
+            boolean picked = i > 0 && i == box.selected;
+            if (picked || hover) {
+                GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? (colour & 0xFFFFFF) | 0x40000000 : 0x20FFFFFF);
+            }
+            double score = box.scoring.score(view.totals());
+            font.draw(pose, i == 0 ? "Current" : "#" + i, x, y, WHITE);
+            String scoreText = OptimizerOverlay.number(score);
+            font.draw(pose, scoreText, x + 78 - font.width(scoreText), y, WHITE);
+            if (i > 0) {
+                double gain = score - currentScore;
+                font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, y, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                String moves = view.changes() + (view.changes() == 1 ? " move" : " moves");
+                this.small(pose, font, moves, x + w - font.width(moves) * 0.75F, y + 1, GREY, w);
+            }
+            final int index = i;
+            this.regions.add(new Region(x - 2, y - 1, w + 4, ROW, () -> this.pickActive(index)));
+            if (hover && i > 0) {
+                this.tooltip = List.of(new TextComponent(i == box.selected ? "Click to hide it from the preview." : "Click to see it in the preview."));
+            }
+            y += ROW;
+        }
+        if (deck.full == null) {
+            progress(pose, font, x, y, w, deck, box.views.size() > 1);
+            y += ROW;
+        } else if (box.views.size() == 1) {
+            font.draw(pose, "Already the best layout found.", x, y, GREY);
+            y += ROW;
+        }
+        if (box.hiddenTies > 0 && deck.full != null) {
+            font.draw(pose, box.hiddenTies + (box.hiddenTies == 1 ? " equal layout hidden" : " equal layouts hidden"), x, y, GREY);
+            if (inside(mouseX, mouseY, x, y - 1, w, ROW)) {
+                this.tooltip = List.of(new TextComponent("Layouts with exactly the same score"),
+                    new TextComponent("§7as one shown or as your deck, such as its mirror"),
+                    new TextComponent("§7image. Only the one with the fewest moves is shown."));
+            }
+            y += ROW;
+        }
+        if (box.views.size() > 1 && box.selected == 0) {
+            font.draw(pose, font.plainSubstrByWidth("Click one to see it in the preview.", w), x, y + 2, DIM);
+        }
+        // What Apply did, or the box's error: one line above Apply, the whole of it on hover.
+        String line = this.notice != null ? this.notice : box.error;
+        if (line != null) {
+            int ly = bottom - 36;
+            int lineColour = this.notice != null ? (this.noticeGood ? GREEN : RED) : RED;
+            font.draw(pose, font.plainSubstrByWidth(line, w), x, ly, lineColour);
+            if (inside(mouseX, mouseY, x, ly - 1, w, ROW) && font.width(line) > w) {
+                this.tooltip = List.of(new TextComponent(line));
+            }
+        }
+        this.drawApply(pose, font, x, bottom - 24, w, deck, colour, mouseX, mouseY);
+    }
+
+    /** Apply: a better layout of the Active deck, once its full search is done. */
+    private void drawApply(PoseStack pose, Font font, int x, int y, int w, SearchQueue.Deck deck, int colour, int mouseX, int mouseY) {
+        Box box = this.active;
+        int h = 18;
+        int number = box.target();
+        View target = number > 0 ? box.views.get(number) : null;
+        String why = null;
+        if (target == null) {
+            why = "Nothing better to apply.";
+        } else if (deck.full == null) {
+            why = "Wait for the search to finish.";
+        } else if (!box.problem.canApply()) {
+            why = "Apply only rearranges a deck you have: in the binder's slot, your Curio or your inventory.";
+        } else if (box.problem.borrowedNeeded(target.layout()) > 0) {
+            why = "This layout uses cards from your other decks: move them into the binder first.";
+        } else if (!this.serverHasMod()) {
+            why = "The server does not have this mod: move the cards by hand.";
+        } else if (this.applying) {
+            why = "Moving the cards...";
+        }
+        if (why != null) {
+            this.greyApply(pose, font, x, y, w, why, mouseX, mouseY);
+            return;
+        }
+        boolean hover = inside(mouseX, mouseY, x, y, w, h);
+        double gain = box.scoring.score(target.totals()) - box.nowScore();
+        String label = this.applyArmed ? "Confirm: move " + target.changes() + " slots"
+            : "Apply #" + number + " §a+" + OptimizerOverlay.number(gain) + " §7(" + target.changes()
+            + (target.changes() == 1 ? " move)" : " moves)");
+        GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : colour);
+        GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, hover ? 0xFF4A4E60 : 0xFF3B3E4E);
+        String fitted = font.width(label) > w - 4 ? font.plainSubstrByWidth(label, w - 4) : label;
+        font.draw(pose, fitted, x + (w - font.width(fitted)) / 2.0F, y + 5, WHITE);
+        this.regions.add(new Region(x, y, w, h, () -> this.apply(target)));
+        if (hover) {
+            // Left of the button, so its label (and the Confirm text) stays readable.
+            this.tooltipRight = x - 3;
+            this.tooltip = List.of(new TextComponent("Have the server move the cards into layout #" + number),
+                new TextComponent("§7Cards come from the deck, the binder and your inventory."),
+                new TextComponent("§7Cards leaving the deck go into the binder."),
+                new TextComponent("§7Everything moves or nothing does. Click twice to confirm."));
+        }
+    }
+
+    /** A greyed Apply, the reason on hover (left of the button). */
+    private void greyApply(PoseStack pose, Font font, int x, int y, int w, String why, int mouseX, int mouseY) {
+        int h = 18;
+        GuiComponent.fill(pose, x, y, x + w, y + h, 0xFF3A3B46);
+        GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, 0xFF2B2B33);
+        font.draw(pose, "Apply", x + (w - font.width("Apply")) / 2.0F, y + 5, 0x707070);
+        if (inside(mouseX, mouseY, x, y, w, h)) {
+            this.tooltipRight = x - 3;
+            this.tooltip = wrap(font, why, 200);
+        }
+    }
+
+    /** Words split into lines no wider than maxW, for a tooltip that has to fit beside a box. */
+    private static List<Component> wrap(Font font, String text, int maxW) {
+        List<Component> lines = new ArrayList<>();
+        StringBuilder line = new StringBuilder();
+        for (String word : text.split(" ")) {
+            String next = line.length() == 0 ? word : line + " " + word;
+            if (line.length() > 0 && font.width(next) > maxW) {
+                lines.add(new TextComponent(line.toString()));
+                line = new StringBuilder(word);
+            } else {
+                line = new StringBuilder(next);
+            }
+        }
+        if (line.length() > 0) {
+            lines.add(new TextComponent(line.toString()));
+        }
+        return lines;
+    }
+
+    /** The stats, above the binder: weights and caps, a value column for the Active deck and one for the preview. */
     private void drawStats(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
         int x = this.statsX(screen);
-        int w = this.statsW();
+        int w = this.statsW(screen);
         int y = 5;
         int bottom = this.bottom(screen);
         font.draw(pose, "Stats", x, y + 3, WHITE);
@@ -596,8 +871,8 @@ final class ActiveStrip {
         this.button(pose, font, x + w - 44, y, 44, "Re-run", changed, mouseX, mouseY, this.owner::rerun);
         if (inside(mouseX, mouseY, x + 32, y, 64, 14)) {
             this.tooltip = List.of(new TextComponent("All: every stat a card can give."),
-                new TextComponent("§7Active: every stat you have weighted, even if the deck"),
-                new TextComponent("§7doesn't have it yet, and any other stat it has."),
+                new TextComponent("§7Active: every stat you have weighted, even if neither"),
+                new TextComponent("§7deck has it yet, and any other stat either deck has."),
                 new TextComponent("§7A stat weighted 0 is left out and ignored."));
         } else if (inside(mouseX, mouseY, x + w - 44, y, 44, 14)) {
             this.tooltip = changed
@@ -605,37 +880,69 @@ final class ActiveStrip {
                 : List.of(new TextComponent("Search again"), new TextComponent("§7Lights up once a weight or cap has changed."));
         }
         y += 18;
-        font.draw(pose, this.editKey != null ? "Enter saves, Esc cancels." : "Click a weight or cap to type it.", x, y, GREY);
+        font.draw(pose, font.plainSubstrByWidth(this.editKey != null ? "Enter saves, Esc cancels." : "Click a weight or cap to type it.", w), x, y, GREY);
         y += 12;
 
-        if (this.problem == null) {
-            font.draw(pose, font.plainSubstrByWidth(this.owner.activeIndex() < 0 && !this.gold ? "No deck to show stats for." : "Reading your deck...", w), x, y, GREY);
+        // The list follows the Active deck's stats, else the preview's (no Active deck).
+        Box main = this.active.ready() ? this.active : this.preview.ready() ? this.preview : null;
+        if (main == null) {
+            font.draw(pose, font.plainSubstrByWidth(this.owner.activeIndex() < 0 && this.owner.selectedIndex() < 0
+                ? "No deck to show stats for." : "Reading your deck...", w), x, y, GREY);
             return;
         }
-        int nameW = 70;
+        VaultAdapter.DeckProblem problem = main.problem;
+        if (problem != this.orderFor) {
+            this.orderFor = problem;
+            List<String> keys = problem.attributeKeys();
+            List<Integer> order = new ArrayList<>();
+            for (int i = 0; i < keys.size(); i++) {
+                if (problem.isNumeric(i)) {
+                    order.add(i);
+                }
+            }
+            order.sort(Comparator.comparing(i -> OptimizerOverlay.pretty(keys.get(i))));
+            this.numericOrder = order;
+        }
+        int nameW = 66;
         int minusX = x + nameW + 2;
         int weightX = minusX + 8;
         int plusX = weightX + 26;
         int capX = plusX + 9;
-        int valueX = capX + 28;
-        View current = this.views.isEmpty() ? null : this.views.get(0);
-        int target = this.target();
-        View shown = this.views.isEmpty() ? null : this.views.get(target);
+        int activeX = capX + 24;
+        int previewX = activeX + 46;
+        boolean hasActive = this.active.ready();
+        View current = hasActive ? this.active.views.get(0) : null;
+        int activeTarget = hasActive ? this.active.target() : 0;
+        View shown = hasActive ? this.active.views.get(activeTarget) : null;
+        boolean hasPreview = this.preview.ready() && this.preview.target() > 0;
+        int previewTarget = hasPreview ? this.preview.target() : 0;
+        View gold = hasPreview ? this.preview.views.get(previewTarget) : null;
+        List<String> goldKeys = hasPreview ? this.preview.problem.attributeKeys() : List.of();
+
         font.draw(pose, "Stat", x, y, WHITE);
         font.draw(pose, "Weight", weightX - 4, y, WHITE);
-        font.draw(pose, "Cap", capX + 4, y, WHITE);
-        String head = shown == null || shown == current ? "Now" : "Now → #" + target;
-        font.draw(pose, head, valueX, y, this.boxColour() & 0xFFFFFF);
+        font.draw(pose, "Cap", capX + 2, y, WHITE);
+        this.small(pose, font, !hasActive ? "-" : shown == current ? "Now" : "Now→#" + activeTarget, activeX, y + 1, this.owner.activeColour() & 0xFFFFFF, 44);
+        this.small(pose, font, hasPreview ? "#" + previewTarget : "-", previewX, y + 1, GOLD, x + w - previewX);
+        if (inside(mouseX, mouseY, activeX, y - 1, x + w - activeX, ROW)) {
+            this.tooltip = List.of(new TextComponent("The values"),
+                new TextComponent("§7Left: your Active deck now, and the layout Apply would use."),
+                new TextComponent("§7Right (gold): the layout picked in Preview layouts."));
+        }
         y += ROW + 1;
 
-        List<String> keys = this.problem.attributeKeys();
-        // Active: every stat you have weighted yourself (not 0), whether the deck has it or not, so you
-        // can always re-weight it; and any other stat your deck or the shown layout has, at the default weight.
+        List<String> keys = problem.attributeKeys();
+        // Active: every stat you have weighted yourself (not 0), whether a deck has it or not, so you
+        // can always re-weight it; and any other stat either deck (or a shown layout) has, at the default weight.
         List<Integer> rows = new ArrayList<>();
         for (int attribute : this.numericOrder) {
             String key = keys.get(attribute);
             double weight = this.owner.weights().get(key);
-            boolean has = current != null && (current.totals()[attribute] != 0.0 || shown.totals()[attribute] != 0.0);
+            boolean has = main == this.active && (current.totals()[attribute] != 0.0 || shown.totals()[attribute] != 0.0);
+            if (!has && gold != null) {
+                int at = goldKeys.indexOf(key);
+                has = at >= 0 && gold.totals()[at] != 0.0;
+            }
             boolean active = weight != 0.0 && (this.owner.weights().isSet(key) || has);
             if (all || active) {
                 rows.add(attribute);
@@ -663,35 +970,52 @@ final class ActiveStrip {
             Double typedCap = this.owner.weights().cap(key);
             AutoCap autoCap = this.owner.autoCaps().get(key);
             Double cap = typedCap != null ? typedCap : autoCap != null ? Double.valueOf(autoCap.left()) : null;
-            this.editableCell(pose, font, capX, ry, 26, key.equals(this.editKey) && this.editCap,
+            this.editableCell(pose, font, capX, ry, 22, key.equals(this.editKey) && this.editCap,
                 cap == null ? "-" : OptimizerOverlay.number(cap), typedCap != null ? WHITE : GREY, () -> this.startEdit(key, true));
-            if (current != null) {
-                double before = current.totals()[attribute];
-                double after = shown.totals()[attribute];
-                boolean over = this.scoring.overCap(attribute, after);
+            boolean overActive = false;
+            double before = 0.0;
+            double after = 0.0;
+            if (main == this.active) {
+                before = current.totals()[attribute];
+                after = shown.totals()[attribute];
+                overActive = this.active.scoring.overCap(attribute, after);
                 String values = shown == current ? OptimizerOverlay.number(before)
                     : OptimizerOverlay.number(before) + "→" + OptimizerOverlay.number(after);
-                int colour = over ? ORANGE : after > before ? GREEN : after < before ? RED : GREY;
-                this.small(pose, font, values + (over ? "*" : ""), valueX, ry + 1, colour, x + w - 4 - valueX);
-                if (hover && !inside(mouseX, mouseY, minusX, ry - 1, valueX - minusX, ROW)) {
-                    List<Component> lines = new ArrayList<>();
-                    lines.add(new TextComponent(OptimizerOverlay.pretty(key)));
+                int valueColour = overActive ? ORANGE : after > before ? GREEN : after < before ? RED : GREY;
+                this.small(pose, font, values + (overActive ? "*" : ""), activeX, ry + 1, valueColour, 44);
+            }
+            Double goldValue = null;
+            boolean overGold = false;
+            if (gold != null) {
+                int at = goldKeys.indexOf(key);
+                goldValue = at >= 0 ? gold.totals()[at] : 0.0;
+                overGold = at >= 0 && this.preview.scoring.overCap(at, goldValue);
+                this.small(pose, font, OptimizerOverlay.number(goldValue) + (overGold ? "*" : ""), previewX, ry + 1,
+                    overGold ? ORANGE : GOLD, x + w - previewX);
+            }
+            if (hover && !inside(mouseX, mouseY, minusX, ry - 1, activeX - minusX, ROW)) {
+                List<Component> lines = new ArrayList<>();
+                lines.add(new TextComponent(OptimizerOverlay.pretty(key)));
+                if (main == this.active) {
                     lines.add(new TextComponent("§7Now: §f" + current.display().getOrDefault(key, OptimizerOverlay.number(before))));
                     if (shown != current) {
-                        lines.add(new TextComponent("§7" + (this.gold ? "Preview #" : "Layout #") + target + ": §f" + shown.display().getOrDefault(key, OptimizerOverlay.number(after))));
+                        lines.add(new TextComponent("§7Layout #" + activeTarget + ": §f" + shown.display().getOrDefault(key, OptimizerOverlay.number(after))));
                     }
-                    if (cap != null) {
-                        lines.add(new TextComponent("§7Cap: §f" + OptimizerOverlay.number(cap) + (typedCap != null ? " §7(typed by you)" : " §7(automatic)")
-                            + (over ? " §6(over it; only " + OptimizerOverlay.number(cap) + " counts)" : "")));
-                        if (typedCap == null && autoCap != null) {
-                            lines.add(new TextComponent("§7  The game's limit " + OptimizerOverlay.number(autoCap.limit()) + ", minus "
-                                + OptimizerOverlay.number(autoCap.fromGear()) + " from your gear and curios."));
-                        }
-                    }
-                    lines.add(new TextComponent("§8Score = weight x " + (cap == null ? "total" : "min(total, cap)") + " / "
-                        + OptimizerOverlay.number(this.problem.norms()[attribute]) + " (the best single card)"));
-                    this.tooltip = lines;
                 }
+                if (goldValue != null) {
+                    lines.add(new TextComponent("§6Preview #" + previewTarget + ": §f" + gold.display().getOrDefault(key, OptimizerOverlay.number(goldValue))));
+                }
+                if (cap != null) {
+                    lines.add(new TextComponent("§7Cap: §f" + OptimizerOverlay.number(cap) + (typedCap != null ? " §7(typed by you)" : " §7(automatic)")
+                        + (overActive || overGold ? " §6(over it; only " + OptimizerOverlay.number(cap) + " counts)" : "")));
+                    if (typedCap == null && autoCap != null) {
+                        lines.add(new TextComponent("§7  The game's limit " + OptimizerOverlay.number(autoCap.limit()) + ", minus "
+                            + OptimizerOverlay.number(autoCap.fromGear()) + " from your gear and curios."));
+                    }
+                }
+                lines.add(new TextComponent("§8Score = weight x " + (cap == null ? "total" : "min(total, cap)") + " / "
+                    + OptimizerOverlay.number(problem.norms()[attribute]) + " (the best single card)"));
+                this.tooltip = lines;
             }
         }
         if (rows.size() > visible) {
@@ -702,216 +1026,6 @@ final class ActiveStrip {
             int thumbY = barTop + (barH - thumbH) * this.scroll / Math.max(1, rows.size() - visible);
             GuiComponent.fill(pose, x + w - 2, barTop, x + w, barTop + barH, 0xFF2B2B33);
             GuiComponent.fill(pose, x + w - 2, thumbY, x + w, thumbY + thumbH, 0xFF9A9AA8);
-        }
-    }
-
-    private void drawLayouts(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
-        int x = this.layoutsX(screen);
-        int w = this.layoutsW();
-        int top = 2;
-        int bottom = this.bottom(screen);
-        // Framed in the colour of the deck it lists: the Active deck's, or gold for the preview deck.
-        int colour = this.boxColour();
-        GuiComponent.fill(pose, x - 4, top, x + w + 4, top + 1, colour);
-        GuiComponent.fill(pose, x - 4, bottom - 1, x + w + 4, bottom, colour);
-        GuiComponent.fill(pose, x - 4, top, x - 3, bottom, colour);
-        GuiComponent.fill(pose, x + w + 3, top, x + w + 4, bottom, colour);
-        int y = top + 5;
-        font.draw(pose, "Best layouts", x, y, colour & 0xFFFFFF);
-        this.drawModeSquare(pose, x + w - 9, top + 4, mouseX, mouseY);
-        y += 11;
-        SearchQueue queue = this.owner.queue();
-        int subject = this.gold ? this.owner.selectedIndex() : this.owner.activeIndex();
-        if (queue == null || subject < 0) {
-            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : "No deck in the slot, none equipped.", w), x, y, GREY);
-            return;
-        }
-        SearchQueue.Deck deck = queue.deck(subject);
-        String forWhat = this.gold ? "for " + this.owner.selectedName() + " (preview)" : "for " + this.owner.activeDescription();
-        font.draw(pose, font.plainSubstrByWidth(forWhat, w - 12), x, y, GREY);
-        y += 14;
-        if (this.problem == null || this.views.isEmpty() || this.shownSubject != subject || this.shownGold != this.gold) {
-            font.draw(pose, font.plainSubstrByWidth(deck.captureError != null ? deck.captureError : "Reading the deck...", w), x, y, GREY);
-            return;
-        }
-        double currentScore = this.nowScore();
-        for (int i = 0; i < this.views.size(); i++) {
-            View view = this.views.get(i);
-            boolean hover = inside(mouseX, mouseY, x - 2, y - 1, w + 4, ROW);
-            boolean picked = i > 0 && i == this.selected;
-            if (picked || (hover && !(this.gold && i == 0))) {
-                GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? (colour & 0xFFFFFF) | 0x40000000 : 0x20FFFFFF);
-            }
-            double score = i == 0 ? currentScore : this.scoring.score(view.totals());
-            font.draw(pose, i == 0 ? (this.gold ? "Yours now" : "Current") : "#" + i, x, y, i == 0 && this.gold ? (this.owner.activeColour() & 0xFFFFFF) : WHITE);
-            String scoreText = OptimizerOverlay.number(score);
-            font.draw(pose, scoreText, x + 78 - font.width(scoreText), y, WHITE);
-            if (i > 0) {
-                double gain = score - currentScore;
-                font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, y, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
-                if (!this.gold) {
-                    String moves = view.changes() + (view.changes() == 1 ? " move" : " moves");
-                    font.draw(pose, moves, x + w - font.width(moves), y, GREY);
-                }
-            }
-            final int index = i;
-            if (!(this.gold && i == 0)) {
-                this.regions.add(new Region(x - 2, y - 1, w + 4, ROW, () -> this.pick(index)));
-            }
-            if (hover && i > 0) {
-                this.tooltip = List.of(new TextComponent(this.gold ? (i == this.selected ? "In the preview." : "Click to see it in the preview.")
-                    : i == this.selected ? "Click to hide it from the preview." : "Click to see it in the preview."));
-            } else if (hover && this.gold) {
-                this.tooltip = List.of(new TextComponent("Your Active deck as it is"),
-                    new TextComponent("§7The gains are measured from it."));
-            }
-            y += ROW;
-        }
-        if (deck.full == null) {
-            double progress = deck.fullProgress();
-            GuiComponent.fill(pose, x, y + 1, x + w, y + 9, 0xFF2B2B33);
-            GuiComponent.fill(pose, x, y + 1, x + (int) (w * Math.min(1.0, progress)), y + 9, 0xFF3A7F94);
-            String status = !deck.fullRunning() ? "Waiting for a search thread"
-                : "Searching " + (int) (progress * 100) + "%" + (this.views.size() > 1 ? ", rough so far" : "");
-            font.draw(pose, status, x + 3, y + 1, WHITE);
-            y += ROW;
-        } else if (this.views.size() == 1) {
-            font.draw(pose, this.gold ? "No layouts found for it." : "Already the best layout found.", x, y, GREY);
-            y += ROW;
-        }
-        if (this.hiddenTies > 0 && deck.full != null) {
-            font.draw(pose, this.hiddenTies + (this.hiddenTies == 1 ? " equal layout hidden" : " equal layouts hidden"), x, y, GREY);
-            if (inside(mouseX, mouseY, x, y - 1, w, ROW)) {
-                this.tooltip = List.of(new TextComponent("Layouts with exactly the same score"),
-                    new TextComponent("§7as one shown or as your deck, such as its mirror"),
-                    new TextComponent("§7image. Only the one with the fewest moves is shown."));
-            }
-            y += ROW;
-        }
-        if (this.views.size() > 1 && this.selected == 0 && !this.gold) {
-            font.draw(pose, font.plainSubstrByWidth("Click one to see it in the preview.", w), x, y + 2, DIM);
-        }
-        if (this.error != null) {
-            font.draw(pose, font.plainSubstrByWidth(this.error, w), x, bottom - 36, RED);
-        }
-        this.drawApply(pose, font, x, bottom - 24, w, deck, mouseX, mouseY);
-    }
-
-    /** Apply: only for a better layout of the deck in the binder's slot, once its full search is done. */
-    private void drawApply(PoseStack pose, Font font, int x, int y, int w, SearchQueue.Deck deck, int mouseX, int mouseY) {
-        int h = 18;
-        int number = this.target();
-        View target = number > 0 ? this.views.get(number) : null;
-        String why = null;
-        if (this.gold) {
-            why = "These are the gold preview deck's layouts: Apply only rearranges your Active deck. Switch back with the square at the top right.";
-        } else if (target == null) {
-            why = "Nothing better to apply.";
-        } else if (this.owner.typePreviewed()) {
-            why = "A deck type or a core is in the preview: Apply only rearranges your deck as it is. Hide the preview first.";
-        } else if (deck.full == null) {
-            why = "Wait for the search to finish.";
-        } else if (!this.problem.canApply()) {
-            why = "Apply only rearranges a deck you have: in the binder's slot, your Curio or your inventory.";
-        } else if (this.problem.borrowedNeeded(target.layout()) > 0) {
-            why = "This layout uses cards from your other decks: move them into the binder first.";
-        } else if (!this.serverHasMod()) {
-            why = "The server does not have this mod: move the cards by hand.";
-        } else if (this.applying) {
-            why = "Moving the cards...";
-        }
-        boolean hover = inside(mouseX, mouseY, x, y, w, h);
-        if (why == null) {
-            double gain = this.scoring.score(target.totals()) - this.nowScore();
-            String label = this.applyArmed ? "Confirm: move " + target.changes() + " slots"
-                : "Apply #" + number + " §a+" + OptimizerOverlay.number(gain) + " §7(" + target.changes()
-                + (target.changes() == 1 ? " move)" : " moves)");
-            GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : this.owner.activeColour());
-            GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, hover ? 0xFF4A4E60 : 0xFF3B3E4E);
-            font.draw(pose, label, x + (w - font.width(label)) / 2.0F, y + 5, WHITE);
-            this.regions.add(new Region(x, y, w, h, () -> this.apply(target)));
-            if (hover) {
-                // Left of the button, so its label (and the Confirm text) stays readable.
-                this.tooltipRight = x - 3;
-                this.tooltip = List.of(new TextComponent("Have the server move the cards into layout #" + number),
-                    new TextComponent("§7Cards come from the deck, the binder and your inventory."),
-                    new TextComponent("§7Cards leaving the deck go into the binder."),
-                    new TextComponent("§7Everything moves or nothing does. Click twice to confirm."));
-            }
-        } else {
-            GuiComponent.fill(pose, x, y, x + w, y + h, 0xFF3A3B46);
-            GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, 0xFF2B2B33);
-            String label = "Apply";
-            font.draw(pose, label, x + (w - font.width(label)) / 2.0F, y + 5, 0x707070);
-            if (hover) {
-                this.tooltipRight = x - 3;
-                this.tooltip = List.of(new TextComponent(why));
-            }
-        }
-    }
-
-    /** The Best layouts box's colour: the Active deck's, or gold in gold mode. */
-    private int boxColour() {
-        return this.gold ? BinderLayout.GOLD : this.owner.activeColour();
-    }
-
-    /**
-     * The mode switch, top right of the Best layouts box: filled with the
-     * colour you would switch to (gold, or the Active deck's), greyed when no
-     * gold deck is picked in Best.
-     */
-    private void drawModeSquare(PoseStack pose, int sx, int sy, int mouseX, int mouseY) {
-        int s = 9;
-        boolean can = this.owner.selectedIndex() >= 0;
-        boolean hover = inside(mouseX, mouseY, sx, sy, s, s);
-        int fill = !can ? 0xFF2B2B33 : this.gold ? this.owner.activeColour() : BinderLayout.GOLD;
-        GuiComponent.fill(pose, sx, sy, sx + s, sy + s, hover ? 0xFFFFFFFF : can ? 0xFF9A9AA8 : 0xFF55566A);
-        GuiComponent.fill(pose, sx + 1, sy + 1, sx + s - 1, sy + s - 1, fill);
-        if (can) {
-            this.regions.add(new Region(sx, sy, s, s, this::toggleGold));
-        }
-        if (hover) {
-            this.tooltip = !can ? List.of(new TextComponent("Switch to the gold preview deck"), new TextComponent("§7Pick a deck type in Best first."))
-                : this.gold ? List.of(new TextComponent("Back to your Active deck's layouts"))
-                : List.of(new TextComponent("Switch to the gold preview deck's layouts"));
-        }
-    }
-
-    private void drawStatus(PoseStack pose, Font font, AbstractContainerScreen<?> screen) {
-        int x = this.statusX(screen);
-        int w = screen.width - 6 - x;
-        if (w < 40) {
-            return;
-        }
-        int y = 8;
-        font.draw(pose, "Status", x, y, WHITE);
-        y += 14;
-        List<Component> lines = new ArrayList<>();
-        BinderCache cache = this.owner.cache();
-        lines.add(new TextComponent("§7" + (cache.whole() ? "Read the whole binder: " + cache.size() + " cards."
-            : ClientHooks.serverSendsBinder() ? "Reading the binder: " + cache.size() + " cards so far."
-            : "Binder pages seen: " + cache.pagesSeen() + "/" + VaultAdapter.binderPages(this.owner.menu()) + ". Flip pages to read the rest.")));
-        if (this.owner.decksRead() != null) {
-            lines.add(new TextComponent("§7" + this.owner.decksRead()));
-        }
-        String where = ClientHooks.chestWhere(this.owner.menu());
-        if (where != null && !where.isEmpty()) {
-            lines.add(new TextComponent("§7Cores from " + where + "."));
-        }
-        SearchQueue queue = this.owner.queue();
-        if (queue != null) {
-            int n = queue.decks().size();
-            lines.add(new TextComponent("§7Searched: quick " + queue.quickDoneCount() + "/" + n + ", full " + queue.fullDoneCount() + "/" + n + "."));
-        }
-        if (this.notice != null) {
-            lines.add(new TextComponent((this.noticeGood ? "§a" : "§c") + this.notice));
-        }
-        for (Component line : lines) {
-            for (FormattedCharSequence part : font.split(line, w)) {
-                font.draw(pose, part, x, y, WHITE);
-                y += 10;
-            }
-            y += 3;
         }
     }
 

@@ -81,7 +81,7 @@ only a look: it moves nothing.
 
 **Your decks**: a column under the binder's deck slot with a square for the
 deck in the slot (cyan), the deck in your Curio slot (magenta) and the decks
-in your inventory (lime, with a count; a list to pick from when there are two
+in your inventory (pink, with a count; a list to pick from when there are two
 or more). Everything above works on your **Active** deck. Click a square to
 make that deck Active; click the Active one again to go back to the slot's
 deck. With two or more inventory decks, clicking the Inventory square while
@@ -104,11 +104,15 @@ has). Each shows the gain of your deck with that core socketed, in its best
 layout. Click one to preview it, in gold like a deck type: a look only,
 never applied. A core that picks its slots at random when socketed says so.
 
-At the bottom, between JEI's two corner buttons: **Cards from my other
-decks** (off by default) lets your deck's own layouts use cards from your
-other decks; Apply is greyed out for layouts that need them, since it cannot
-take cards out of another deck. Changing it lights Re-run. **All decks
-(dev)** opens the old panel below, for comparing numbers; Escape comes back.
+At the bottom, between JEI's two corner buttons, two small icons with their
+words on hover. **Cards from my other decks** (two cards, lit when on; off by
+default): click it to let your deck's own layouts use cards from your other
+decks; Apply is greyed out for layouts that need them, since it cannot take
+cards out of another deck. Changing it lights Re-run. **Status** (`i`): hover
+it to see how much of the binder has been read, how many cards were read from
+your decks, where cores came from, how far the search has got, and what Apply
+did. **All decks (dev)**, at the right, opens the old panel below, for
+comparing numbers; Escape comes back.
 
 Previews use every card you have: the whole binder, your inventory and the
 cards in all your decks (the binder's slot, your Curio slot, those in your
@@ -117,47 +121,45 @@ was found. Your own deck's layouts keep to the binder, your inventory and
 its own cards, since Apply cannot take cards out of another deck (see
 "Cards from my other decks" in the old panel).
 
-Above the binder, about your deck (marked in blue):
+Above them, a box over each deck, and the stats over the binder:
 
-- **Stats**: the weights and caps every search uses, saved for both panels.
-  `-` / `+` change a weight (Shift for steps of 1); click a weight or cap to
-  type it (Enter saves, Esc cancels, an empty cap removes it). Automatic caps
-  show grey. A scroll bar shows when the list is longer than the strip.
-  **All** lists every stat a card can give; **Active** lists every stat you
-  have weighted yourself (even one the deck doesn't have yet, so you can
-  always re-weight it) plus any other stat your deck or the shown layout has;
-  a stat weighted 0 is left out (Active is the default once you have set a
-  weight). Stats that are not numbers, like an ability's level, are left out,
-  here and in scoring. The last column shows your deck now and the layout
-  Apply would use. Changing a weight or cap lights **Re-run**: nothing
-  searches again until you press it.
-- **Best layouts**: your deck as it is, then up to three better layouts with
-  their gain and how many slots change. Click one to see it in the preview,
-  in blue: its cards beside the binder's deck area, every slot that changes
-  outlined, its text level with the binder's, and its gain and moves below.
-  Click it again to hide it. The binder's own deck area is never drawn on: it
+- **Preview layouts** (gold), over the preview: the best three layouts of
+  the deck type or core picked in Best, with their gains over your Active
+  deck as it is. The row you pick (#1 to start) is the one in the preview.
+  Its **Apply** is always greyed out: craft that deck, or socket that core,
+  yourself, then use Apply in the Active box. Hover it for the reason.
+- **Active layouts** (in the Active deck's colour), over the binder's deck
+  area: your deck as it is, then up to three better layouts with their gain
+  and how many slots change. Click one to see it in the preview spot: its
+  cards beside the binder's deck area, every slot that changes outlined, its
+  text level with the binder's, and its gain and moves below. Click it again
+  to hide it, and the gold deck comes back if one is picked: the box clicked
+  last has the preview spot. The binder's own deck area is never drawn on: it
   always shows the deck as it is. **Apply** moves the cards for the layout
   you picked (#1 if none), after a second click to confirm. It works on the
   Active deck (binder slot, Curio or inventory) once its full search is done,
-  with the mod on the server, and not while a deck type is in the preview;
-  hover it to see why when it is greyed out.
-
-  The small square at the box's top right switches it to the **gold
-  preview deck** (a deck type or core picked in Best) and back. Picking a
-  gold square in Best switches the box to gold by itself; hiding it switches
-  back. In gold, the box lists the preview deck's best three layouts, with
-  their gains measured from your Active deck as it is ("Yours now", and the
-  Now column); the row you pick (#1 to start) is the one in the preview.
-  Apply stays greyed out in gold.
-- **Status**: how much of the binder has been read, how many cards were read
-  from your decks, where cores came from, how far the search has got, and
-  what Apply did.
+  with the mod on the server; hover it to see why when it is greyed out (its
+  tooltip sits to the left, so the button stays readable). What Apply did
+  shows in one line above it.
+- **Stats**, over the binder: the weights and caps every search uses, saved
+  for both panels. `-` / `+` change a weight (Shift for steps of 1); click a
+  weight or cap to type it (Enter saves, Esc cancels, an empty cap removes
+  it). Automatic caps show grey. A scroll bar shows when the list is longer
+  than the strip. **All** lists every stat a card can give; **Active** lists
+  every stat you have weighted yourself (even one neither deck has yet, so
+  you can always re-weight it) plus any other stat either deck has; a stat
+  weighted 0 is left out (Active is the default once you have set a weight).
+  Stats that are not numbers, like an ability's level, are left out, here
+  and in scoring. Two value columns: your Active deck now and the layout
+  Apply would use (its colour), and the picked preview layout (gold).
+  Changing a weight or cap lights **Re-run**: nothing searches again until
+  you press it.
 
 An empty deck's text shows its sockets.
 
 Best searches your deck first, then a quick pass of every type, then each
-type in full. Whatever the Best layouts box shows (your Active deck, or the
-gold preview deck) always goes first: when it needs a thread, searches of
+type in full. The deck you picked last (the gold deck, else your Active
+deck) always goes first: when it needs a thread, searches of
 other decks stop and go back in the queue. Picking another Active deck keeps
 the deck types' finished results (their cards are every card you have, so
 they do not change), and only the new Active deck and its core trials are

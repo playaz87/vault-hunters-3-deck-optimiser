@@ -81,7 +81,7 @@ final class BinderLayout {
     /** The Active deck's colour, by where it is: the binder slot, your Curio slot, your inventory. */
     static final int CYAN = 0xFF5BC8E8;
     static final int MAGENTA = 0xFFD45AD8;
-    static final int LIME = 0xFFB5E04A;
+    static final int PINK = 0xFFFF6B9A;
     private static final int PANEL = 0xE0101018;
     private static final int EDGE = 0xFF3A3B46;
     private static final int GREY = 0xFF9A9AA2;
