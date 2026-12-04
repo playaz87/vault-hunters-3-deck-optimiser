@@ -260,9 +260,13 @@ public final class VaultAdapter {
      * @param icon   the deck item to draw for it: the deck itself, or its type's deck for a preview
      * @param where  where the deck is, for Apply: WHERE_BINDER, WHERE_CURIO, its inventory slot (0 up),
      *               or WHERE_NOWHERE for previews and core trials
+     * @param cores  for a preview: the cores socketed into it (picked in Best); empty otherwise
+     * @param sockets    for a preview: the most sockets a deck of its type can have, from decks.json; -1 otherwise
+     * @param socketsMin for a preview: the fewest (a crafted deck rolls between the two); -1 otherwise
      */
     public record DeckChoice(String label, ItemStack stack, String[] layout, boolean inBinder,
-                             ItemStack source, String core, boolean coreRollsSlots, String type, ItemStack icon, int where) {
+                             ItemStack source, String core, boolean coreRollsSlots, String type, ItemStack icon, int where,
+                             List<ItemStack> cores, int sockets, int socketsMin) {
         public boolean isPreview() {
             return this.layout != null;
         }
@@ -373,22 +377,24 @@ public final class VaultAdapter {
     private static DeckChoice real(String where, ItemStack stack, boolean inBinder, int slot) {
         ItemStack copy = stack.copy();
         return new DeckChoice(where + ": " + stack.getHoverName().getString(), copy, null, inBinder, copy, null, false,
-            deckType(stack), copy, slot);
+            deckType(stack), copy, slot, List.of(), -1, -1);
     }
 
     /** A core tried in a deck: the trial deck, the core itself, and whether it came from the chest. */
     public record CoreTrial(DeckChoice trial, ItemStack core, boolean fromChest) {
     }
 
+    /** A stat core you carry or keep in the chest by the binder: the item, where it is, and its kind (the game's id). */
+    public record StatCore(ItemStack core, boolean fromChest, String kind) {
+    }
+
     /**
-     * Stat cores tried in one deck, for the Best column: the cores in your
-     * inventory and those found in the chest by the binder, stat cores only
-     * (not Bounty or the other resource cores, nor dummy ones), one of each
-     * kind (the game's own idea of the same core: the same id), keeping the
-     * better roll by the game's own test. Only cores the deck can take: a
-     * free socket, or better than the matching core it has. Client side.
+     * The stat cores you carry and those in the chest by the binder: stat
+     * cores only (not Bounty or the other resource cores, nor dummy ones), one
+     * of each kind (the game's own idea of the same core: the same id),
+     * keeping the better roll by the game's own test. Client side.
      */
-    public static List<CoreTrial> statCoreTrials(DeckChoice deck, Player player, List<ItemStack> chestCores) {
+    public static List<StatCore> statCores(Player player, List<ItemStack> chestCores) {
         List<ItemStack> candidates = new ArrayList<>();
         Set<ItemStack> fromChest = Collections.newSetFromMap(new IdentityHashMap<>());
         if (player != null) {
@@ -415,11 +421,65 @@ public final class VaultAdapter {
                 bestModifier.put(id, modifier);
             }
         }
+        List<StatCore> out = new ArrayList<>();
+        best.forEach((id, stack) -> out.add(new StatCore(stack.copy(), fromChest.contains(stack), id)));
+        return out;
+    }
+
+    /** A core's kind: the game's id for it (two cores of a kind cannot share a deck). Null if not a core. */
+    public static String coreKind(ItemStack stack) {
+        if (!isCore(stack)) {
+            return null;
+        }
+        DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(stack).orElse(null);
+        return modifier == null ? null : String.valueOf(modifier.getId());
+    }
+
+    /** Whether socketing this core picks its slots at random (so a real deck may differ from the preview). */
+    public static boolean coreRollsSlots(ItemStack stack) {
+        DeckModifier<?> modifier = isCore(stack) ? DeckSocketItem.getDeckModifier(stack).orElse(null) : null;
+        return modifier instanceof ISlotModifier;
+    }
+
+    /**
+     * A deck type (a preview) with these cores socketed: what you would get by
+     * crafting it and socketing them. Up to its most sockets; the caller keeps
+     * to one core of each kind.
+     */
+    public static DeckChoice withCores(DeckChoice type, List<ItemStack> cores) {
+        if (!type.isPreview() || cores.isEmpty()) {
+            return type;
+        }
+        List<ItemStack> copies = new ArrayList<>();
+        StringBuilder names = new StringBuilder();
+        boolean rolls = false;
+        for (ItemStack core : cores) {
+            copies.add(core.copy());
+            names.append(" + ").append(core.getHoverName().getString());
+            rolls |= coreRollsSlots(core);
+        }
+        String label = type.label();
+        int bracket = label.lastIndexOf(" (");
+        String head = bracket > 0 ? label.substring(0, bracket) : label;
+        String tail = bracket > 0 ? label.substring(bracket) : "";
+        return new DeckChoice(head + names + tail, ItemStack.EMPTY, type.layout(), false, ItemStack.EMPTY, null, rolls,
+            type.type(), type.icon(), WHERE_NOWHERE, List.copyOf(copies), type.sockets(), type.socketsMin());
+    }
+
+    /**
+     * Stat cores tried in one deck, for the Best column: the cores in your
+     * inventory and those found in the chest by the binder, stat cores only
+     * (not Bounty or the other resource cores, nor dummy ones), one of each
+     * kind (the game's own idea of the same core: the same id), keeping the
+     * better roll by the game's own test. Only cores the deck can take: a
+     * free socket, or better than the matching core it has. Client side.
+     */
+    public static List<CoreTrial> statCoreTrials(DeckChoice deck, Player player, List<ItemStack> chestCores) {
         List<CoreTrial> out = new ArrayList<>();
-        for (ItemStack core : best.values()) {
-            DeckChoice trial = coreTrial(deck, core, fromChest.contains(core));
+        for (StatCore core : statCores(player, chestCores)) {
+            DeckChoice trial = coreTrial(deck, core.core(), core.fromChest());
             if (trial != null) {
-                out.add(new CoreTrial(trial, core.copy(), fromChest.contains(core)));
+                out.add(new CoreTrial(trial, core.core(), core.fromChest()));
             }
         }
         return out;
@@ -473,7 +533,7 @@ public final class VaultAdapter {
             CardDeckItem.setCardDeck(copy, cards);
             String name = core.getHoverName().getString();
             return new DeckChoice(deck.label() + " + " + name + (fromChest ? " (chest)" : ""), copy, null, false, deck.source(), name,
-                modifier instanceof ISlotModifier, deck.type(), deck.icon(), WHERE_NOWHERE);
+                modifier instanceof ISlotModifier, deck.type(), deck.icon(), WHERE_NOWHERE, List.of(), -1, -1);
         } catch (RuntimeException e) {
             return null;
         }
@@ -498,6 +558,19 @@ public final class VaultAdapter {
                 }
                 JsonObject entry = type.getValue().getAsJsonObject();
                 String name = entry.has("name") ? entry.get("name").getAsString() : type.getKey();
+                // Sockets: a number, or a range ({"min":1,"max":3}) a crafted deck rolls in.
+                int socketsMin = 0;
+                int sockets = 0;
+                if (entry.has("socketCount")) {
+                    JsonElement count = entry.get("socketCount");
+                    if (count.isJsonObject()) {
+                        JsonObject range = count.getAsJsonObject();
+                        socketsMin = range.has("min") ? range.get("min").getAsInt() : 0;
+                        sockets = range.has("max") ? range.get("max").getAsInt() : socketsMin;
+                    } else if (count.isJsonPrimitive()) {
+                        socketsMin = sockets = count.getAsInt();
+                    }
+                }
                 JsonArray layouts = entry.getAsJsonArray("layout");
                 int number = 0;
                 for (JsonElement element : layouts) {
@@ -518,7 +591,7 @@ public final class VaultAdapter {
                     if (slots > 0) {
                         String variant = layouts.size() > 1 ? " #" + number : "";
                         out.add(new DeckChoice("Preview: " + name + variant + " (" + slots + " slots, empty)", ItemStack.EMPTY, lines, false,
-                            ItemStack.EMPTY, null, false, type.getKey(), deckType.icon(), WHERE_NOWHERE));
+                            ItemStack.EMPTY, null, false, type.getKey(), deckType.icon(), WHERE_NOWHERE, List.of(), sockets, socketsMin));
                     }
                 }
             }
@@ -650,6 +723,18 @@ public final class VaultAdapter {
                 } else if (line.charAt(column) == 'A') {
                     deck.setCard(new CardPos(column, row, ARCANE), null);
                 }
+            }
+        }
+        if (choice.sockets() > 0) {
+            deck.setSocketCount(choice.sockets());
+        }
+        // The cores picked for it, each a fresh copy. A core that picks its slots rolls them from
+        // a seed fixed by the deck's name, so every copy of this deck (one per search thread) is the same.
+        long seed = choice.label().hashCode();
+        for (ItemStack core : choice.cores()) {
+            DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+            if (modifier != null) {
+                deck.addModifier(modifier, JavaRandom.ofScrambled(seed++));
             }
         }
         return deck;

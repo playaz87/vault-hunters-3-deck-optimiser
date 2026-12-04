@@ -644,9 +644,8 @@ final class ActiveStrip {
             font.draw(pose, font.plainSubstrByWidth("Pick a deck type in Best.", w), x, y, GREY);
             why = "Pick a deck type in Best to see its layouts here.";
         } else {
-            boolean core = this.owner.selectedKey().startsWith("core:");
-            why = core ? "A core trial: socket the core at an anvil yourself, then use Apply in the Active box."
-                : "A deck you don't have: craft it and put it in the binder's slot, then use Apply in the Active box.";
+            why = "A deck you don't have: craft it (and socket its cores at an anvil), put it in the binder's slot,"
+                + " then use Apply in the Active box.";
             font.draw(pose, font.plainSubstrByWidth("for " + this.owner.selectedName(), w), x, y, GREY);
             y += 11;
             SearchQueue.Deck deck = queue.deck(gold);
@@ -684,15 +683,24 @@ final class ActiveStrip {
                     y += ROW;
                 }
                 if (box.selected > 0 && box.selected < box.views.size()) {
-                    // Previews use every card you have, your other decks' too: say how many the picked one takes.
+                    // Previews use every card you have, your decks' too: say how many the picked one
+                    // takes from your Active deck, and from your other decks.
                     int activeIndex = this.owner.activeIndex();
                     String yours = activeIndex >= 0 ? queue.deck(activeIndex).choice.label() : "";
-                    int fromDecks = box.problem.fromOtherDecks(box.views.get(box.selected).layout(), yours);
+                    int[] layout = box.views.get(box.selected).layout();
+                    int fromDecks = box.problem.fromOtherDecks(layout, yours);
+                    int fromYours = activeIndex >= 0 ? box.problem.fromOtherDecks(layout, "") - fromDecks : 0;
                     y += 3;
-                    String text = fromDecks == 0 ? "#" + box.selected + ": none from your other decks"
-                        : "#" + box.selected + ": " + fromDecks + (fromDecks == 1 ? " card" : " cards") + " from your other decks";
+                    int lineTop = y;
+                    if (fromYours > 0) {
+                        font.draw(pose, font.plainSubstrByWidth("#" + box.selected + ": " + fromYours + " from "
+                            + this.owner.activeDescription(), w), x, y, this.owner.activeColour() & 0xFFFFFF);
+                        y += ROW;
+                    }
+                    String text = (fromYours > 0 ? "    " : "#" + box.selected + ": ") + (fromDecks == 0 ? "none from your other decks"
+                        : fromDecks + (fromDecks == 1 ? " card" : " cards") + " from your other decks");
                     font.draw(pose, font.plainSubstrByWidth(text, w), x, y, fromDecks == 0 ? GREY : WHITE);
-                    if (inside(mouseX, mouseY, x, y - 1, w, ROW)) {
+                    if (inside(mouseX, mouseY, x, lineTop - 1, w, y + ROW - lineTop)) {
                         this.tooltip = wrap(font, "Previews use every card you have, including those in your other decks"
                             + " (the binder slot's, your Curio, your inventory's). Your Active deck only uses them with the"
                             + " two-card switch on (bottom left), and Apply can't take cards out of a deck: move them into"
@@ -777,9 +785,11 @@ final class ActiveStrip {
             }
             y += ROW;
         }
-        if (box.views.size() > 1 && box.selected == 0) {
+        int coresTop = bottom - 74;
+        if (box.views.size() > 1 && box.selected == 0 && y + 2 + ROW <= coresTop) {
             font.draw(pose, font.plainSubstrByWidth("Click one to see it in the preview.", w), x, y + 2, DIM);
         }
+        this.drawActiveCores(pose, font, screen, x, coresTop, w, colour, mouseX, mouseY);
         // What Apply did, or the box's error: one line above Apply, the whole of it on hover.
         String line = this.notice != null ? this.notice : box.error;
         if (line != null) {
@@ -791,6 +801,51 @@ final class ActiveStrip {
             }
         }
         this.drawApply(pose, font, x, bottom - 24, w, deck, colour, mouseX, mouseY);
+    }
+
+    /**
+     * Your Active deck's own cores, by Vault's rules (a free socket, or better
+     * than the matching core it has): each with the gain of your deck with it
+     * socketed, in its best layout. A look only: socket it at an anvil.
+     */
+    private void drawActiveCores(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int x, int y, int w, int colour,
+                                 int mouseX, int mouseY) {
+        this.small(pose, font, "Cores it can take (Vault's rules)", x, y, colour & 0xFFFFFF, w);
+        y += 9;
+        List<Integer> trials = this.owner.activeCoreTrials();
+        if (trials.isEmpty()) {
+            this.small(pose, font, "None: it needs a free socket, or a better core.", x, y + 2, GREY, w);
+            return;
+        }
+        int s = 18;
+        int pitch = 22;
+        for (int i = 0; i < trials.size() && (i + 1) * pitch <= w + 4; i++) {
+            int index = trials.get(i);
+            VaultAdapter.CoreTrial trial = this.owner.coreTrial(index);
+            if (trial == null) {
+                continue;
+            }
+            int sx = x + i * pitch;
+            boolean hover = inside(mouseX, mouseY, sx, y, s, s);
+            GuiComponent.fill(pose, sx, y, sx + s, y + s, hover ? 0xFF9A9AA8 : 0xFF55566A);
+            GuiComponent.fill(pose, sx + 1, y + 1, sx + s - 1, y + s - 1, 0xFF2A2B33);
+            this.owner.renderItem(trial.core(), sx + 1, y + 1, 1.0F);
+            BestPanel.Gain gain = this.owner.trialGain(index);
+            float gw = font.width(gain.text()) * 0.75F;
+            this.small(pose, font, gain.text(), sx + s / 2.0F - gw / 2.0F, y + s + 2, gain.colour(), pitch + 8);
+            this.regions.add(new Region(sx, y, s, s, () -> {
+            }));
+            if (hover) {
+                List<Component> lines = new ArrayList<>(this.owner.itemTooltip(trial.core()));
+                lines.add(new TextComponent("§8" + (trial.fromChest() ? "In the chest by the binder." : "In your inventory.")));
+                lines.add(new TextComponent(gain.known() ? "§7Your deck with it socketed, best layout: " + gain.text() : "§7Searching..."));
+                if (trial.trial().coreRollsSlots()) {
+                    lines.add(new TextComponent("§6Picks its slots at random when socketed: yours may differ."));
+                }
+                lines.add(new TextComponent("§7Socket it at an anvil, then come back to rearrange."));
+                this.tooltip = lines;
+            }
+        }
     }
 
     /** Apply: a better layout of the Active deck, once its full search is done. */

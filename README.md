@@ -63,9 +63,11 @@ where the game puts it and none of the below shows.
 ### Best (the new panel, being built)
 
 Always on while the binder is open. The **Best** column on the left has a
-square for every deck type you have unlocked, each showing what the best
-layout of a fresh deck of that type would gain over your deck as it is now:
-the deck in the binder's slot, or your equipped deck when the slot is empty.
+square for every deck type you have unlocked, in rows by the most sockets a
+deck of that type can have (**1 core**, **2 core**, ...; a row only when some
+type has that many), each showing what the best layout of a fresh, empty
+deck of that type would gain over your deck as it is now: the deck in the
+binder's slot, or your equipped deck when the slot is empty.
 A grey `~` number is rough, from a quick pass; it turns green (better) or red
 (worse) once that type's full search is done. A blue dot marks your deck's
 own type. Hover a square for details.
@@ -96,13 +98,24 @@ deck and its colour, and so does Apply: it rearranges whichever deck is
 Active, in the binder's slot, your Curio slot or your inventory. Each time the
 binder opens, it starts on the slot's deck.
 
-Under the deck types, **Cores** has a square for each stat core you carry or
-keep in the chest by the binder (not Bounty or the other resource cores),
-one of each kind, keeping the better roll by the game's own test, and only
-cores your deck can take (a free socket, or better than the matching core it
-has). Each shows the gain of your deck with that core socketed, in its best
-layout. Click one to preview it, in gold like a deck type: a look only,
-never applied. A core that picks its slots at random when socketed says so.
+Under the deck types, the **gold deck** (the type you picked) shows its
+sockets, and **Cores** has a square for each stat core you carry or keep in
+the chest by the binder (not Bounty or the other resource cores), one of each
+kind, keeping the better roll by the game's own test. Cores here only ever go
+into the gold deck, up to its sockets, whatever your own deck holds: click
+one to put it in the first socket (replacing what is there), shift-click for
+the next empty socket, and click a socket to take its core out. One of each
+kind, as in Vault. The gold deck with its cores is searched at once (it goes
+first) and shown in the preview and the Preview box. With no deck type
+picked, the cores are greyed out. A type whose decks roll their sockets when
+crafted (say 1 to 3) is put in the row for the most; a core that picks its
+slots at random when socketed says so. A look only: you craft the deck and
+socket the cores yourself.
+
+Your **Active deck's own cores** are in the Active box: the cores it can take
+by Vault's rules (a free socket, or better than the matching core it has),
+each with the gain of your deck with it socketed, in its best layout. Hover
+one for details; socket it at an anvil to use it.
 
 At the bottom, between JEI's two corner buttons, two small icons with their
 words on hover. **Cards from my other decks** (two cards, lit when on; off by
