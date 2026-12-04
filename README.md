@@ -141,6 +141,14 @@ Above the binder, about your deck (marked in blue):
   for the deck in the binder's slot, once its full search is done, with the
   mod on the server, and not while a deck type is in the preview; hover it
   to see why when it is greyed out.
+
+  The small square at the box's top right switches it to the **gold
+  preview deck** (a deck type or core picked in Best) and back. Picking a
+  gold square in Best switches the box to gold by itself; hiding it switches
+  back. In gold, the box lists the preview deck's best three layouts, with
+  their gains measured from your Active deck as it is ("Yours now", and the
+  Now column); the row you pick (#1 to start) is the one in the preview.
+  Apply stays greyed out in gold.
 - **Status**: how much of the binder has been read, how many cards were read
   from your decks, where cores came from, how far the search has got, and
   what Apply did.

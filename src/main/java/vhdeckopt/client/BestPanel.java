@@ -402,8 +402,19 @@ final class BestPanel {
         return this.coreTrials.containsKey(index) ? "core:" + choice.label() : "type:" + choice.type();
     }
 
+    /** What the preview shows: "type:<id>", "core:<label>", or "" for none. */
+    String selectedKey() {
+        return this.selectedKey;
+    }
+
+    /** The previewed deck type's or core's name, or "" for none. */
+    String selectedName() {
+        int index = this.selectedIndex();
+        return index < 0 ? "" : this.previewName(index);
+    }
+
     /** The queue index of the previewed deck type or core, or -1. */
-    private int selectedIndex() {
+    int selectedIndex() {
         if (this.queue == null || this.selectedKey.isEmpty()) {
             return -1;
         }
@@ -662,9 +673,21 @@ final class BestPanel {
     /** Draws the tooltip for whatever of ours the mouse is over, above everything. */
     void renderTooltip(PoseStack pose, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
         List<Component> lines = this.tooltip != null ? this.tooltip : this.strip.tooltip();
-        if (lines != null) {
-            screen.renderComponentTooltip(pose, lines, mouseX, mouseY);
+        if (lines == null) {
+            return;
         }
+        Integer right = this.tooltip != null ? null : this.strip.tooltipRight();
+        if (right != null) {
+            // The game draws a tooltip 12 right of the mouse, its box 3 wider each side:
+            // pick the mouse x that ends the box at right.
+            Font font = this.mc.font;
+            int width = 0;
+            for (Component line : lines) {
+                width = Math.max(width, font.width(line));
+            }
+            mouseX = Math.max(-9, right - 3 - width - 12);
+        }
+        screen.renderComponentTooltip(pose, lines, mouseX, mouseY);
     }
 
     private record Gain(String text, int colour, double value, boolean rough, boolean known) {
@@ -1021,9 +1044,21 @@ final class BestPanel {
      */
     private void drawTypePreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, SearchQueue queue, SearchQueue.Deck deck,
                                  ItemStack icon, String name, Double activeScore, int mouseX, int mouseY) {
-        this.scrollFor(this.selectedKey);
+        ActiveStrip.GoldPick pick = this.strip.goldPick();
+        if (pick != null && pick.deck() != deck.index) {
+            pick = null;
+        }
+        this.scrollFor(this.selectedKey + (pick == null ? "" : "#" + pick.number()));
         this.drawMarker(pose, screen, icon, BinderLayout.GOLD, "Previewing " + name, () -> this.selectedKey = "", mouseX, mouseY);
 
+        if (pick != null) {
+            // The Best layouts box is on this deck: show the row picked there.
+            String text = (pick.rough() ? "~" : "") + (pick.gain() >= 0 ? "+" : "") + OptimizerOverlay.number(pick.gain());
+            int colour = pick.gain() > Shortlist.EPSILON ? GREEN : pick.gain() < -Shortlist.EPSILON ? RED : GREY;
+            this.drawNameLine(pose, font, screen, icon, name + " #" + pick.number(), GOLD, text, colour, BinderLayout.GOLD);
+            this.drawMirror(pose, font, screen, deck.problem, pick.layout(), null, BinderLayout.GOLD, pick.text(), mouseX, mouseY);
+            return;
+        }
         Gain gain = gain(deck, activeScore);
         this.drawNameLine(pose, font, screen, icon, name, GOLD, gain.text(), gain.colour(), BinderLayout.GOLD);
         if (!deck.captured()) {
