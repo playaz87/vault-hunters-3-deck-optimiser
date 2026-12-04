@@ -374,11 +374,11 @@ final class BestPanel {
         this.queue.begin();
     }
 
-    /** The Active deck's colour: cyan in the binder slot, magenta in your Curio slot, lime in your inventory. */
+    /** The Active deck's colour: cyan in the binder slot, magenta in your Curio slot, pink in your inventory. */
     int activeColour() {
         return switch (this.placement) {
             case "CURIO" -> BinderLayout.MAGENTA;
-            case "INVENTORY" -> BinderLayout.LIME;
+            case "INVENTORY" -> BinderLayout.PINK;
             default -> BinderLayout.CYAN;
         };
     }
@@ -672,23 +672,14 @@ final class BestPanel {
 
         // The strip first: it picks up the Active deck's layouts the preview may show.
         this.strip.render(pose, screen, mouseX, mouseY);
+        // The preview spot: an Active layout picked last, else the gold deck.
         ActiveStrip.LayoutPreview layoutPreview = this.strip.preview();
-        if (selected >= 0) {
+        if (layoutPreview != null) {
+            this.drawLayoutPreview(pose, font, screen, layoutPreview, mouseX, mouseY);
+        } else if (selected >= 0) {
             this.drawTypePreview(pose, font, screen, queue, queue.deck(selected), this.previewIcon(selected), this.previewName(selected),
                 activeScore, mouseX, mouseY);
-        } else if (layoutPreview != null) {
-            this.drawLayoutPreview(pose, font, screen, layoutPreview, mouseX, mouseY);
         }
-    }
-
-    /** Whether a deck type or a core trial is previewed (gold). */
-    boolean typePreviewed() {
-        return this.selectedIndex() >= 0;
-    }
-
-    /** Hides a type preview: a layout of your deck is being previewed instead. */
-    void clearTypePreview() {
-        this.selectedKey = "";
     }
 
     /** Draws the tooltip for whatever of ours the mouse is over, above everything. */
@@ -777,7 +768,7 @@ final class BestPanel {
 
     /**
      * Your decks, in a column under the binder's deck slot: the slot's deck
-     * (cyan), your Curio deck (magenta) and those in your inventory (lime, with
+     * (cyan), your Curio deck (magenta) and those in your inventory (pink, with
      * a count, and a list when there are 2 or more). Clicking one makes it
      * Active; clicking the Active one again goes back to the binder slot's
      * deck. Vault's own slot stays for putting decks in and taking them out.
@@ -827,7 +818,7 @@ final class BestPanel {
         } else if (count > 0) {
             icon = this.inventoryDecks.get(0).icon();
         }
-        this.deckSquare(pose, x, iy, icon, inventoryActive || this.listOpen ? BinderLayout.LIME
+        this.deckSquare(pose, x, iy, icon, inventoryActive || this.listOpen ? BinderLayout.PINK
             : inside(mouseX, mouseY, x, iy, s, s) ? 0xFF9A9AA8 : 0xFF55566A);
         if (count > 1) {
             pose.pushPose();
@@ -835,7 +826,7 @@ final class BestPanel {
             font.drawShadow(pose, String.valueOf(count), x + s - 2 - font.width(String.valueOf(count)), iy + s - 9, WHITE);
             pose.popPose();
         }
-        this.small(pose, font, "Inv.", x + s / 2.0F, iy + s + 1, inventoryActive ? BinderLayout.LIME & 0xFFFFFF : GREY);
+        this.small(pose, font, "Inv.", x + s / 2.0F, iy + s + 1, inventoryActive ? BinderLayout.PINK & 0xFFFFFF : GREY);
         if (count == 1) {
             this.regions.add(new Region(x, iy, s, s, () -> this.pickActive("inv:0")));
         } else if (count > 1) {
@@ -927,7 +918,7 @@ final class BestPanel {
             RenderSystem.enableDepthTest();
             pose.pushPose();
             pose.translate(0.0, 0.0, 320.0);
-            GuiComponent.fill(pose, list[0], list[1], list[0] + list[2], list[1] + list[3], BinderLayout.LIME);
+            GuiComponent.fill(pose, list[0], list[1], list[0] + list[2], list[1] + list[3], BinderLayout.PINK);
             GuiComponent.fill(pose, list[0] + 1, list[1] + 1, list[0] + list[2] - 1, list[1] + list[3] - 1, 0xFF1C1D23);
             pose.popPose();
             for (int i = 0; i < this.inventoryDecks.size(); i++) {
@@ -941,7 +932,7 @@ final class BestPanel {
                     GuiComponent.fill(pose, list[0] + 1, ry, list[0] + list[2] - 1, ry + 18, picked ? 0x40B5E04A : 0x20FFFFFF);
                 }
                 String name = choice.label().replace("Inventory: ", "");
-                font.draw(pose, font.plainSubstrByWidth(name, list[2] - 26), list[0] + 22, ry + 5, picked ? BinderLayout.LIME & 0xFFFFFF : WHITE);
+                font.draw(pose, font.plainSubstrByWidth(name, list[2] - 26), list[0] + 22, ry + 5, picked ? BinderLayout.PINK & 0xFFFFFF : WHITE);
                 pose.popPose();
                 this.renderItemAt(choice.icon(), list[0] + 3, ry + 1, 230.0F);
                 final int index = i;
@@ -976,39 +967,45 @@ final class BestPanel {
     }
 
     /**
-     * The row between JEI's two corner buttons: the "Cards from my other decks"
-     * switch on the left, with what it means. (The old panel's button sits on
-     * the right; ClientHooks draws it.)
+     * The bottom row, between JEI's corner buttons: two small icons, their
+     * words only on hover. Cards from my other decks: click to turn it on or
+     * off (two cards, lit when on). Status: hover to read what has been read
+     * and how far the search has got.
      */
     private void drawJeiRow(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
+        int s = BinderLayout.DEV_H;
         int y = screen.height - BinderLayout.JEI_ROW + 5;
         int x = BinderLayout.JEI_CLEAR;
-        String label = "Cards from my other decks: " + (this.weights.useOtherDecks ? "on" : "off");
-        int w = font.width(label) + 12;
-        boolean hover = inside(mouseX, mouseY, x, y, w, 18);
         boolean on = this.weights.useOtherDecks;
-        GuiComponent.fill(pose, x, y, x + w, y + 18, on ? BinderLayout.CYAN : 0xFF55566A);
-        GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + 17, hover ? 0xFF4A4E60 : 0xFF2B2B33);
-        font.draw(pose, label, x + 6, y + 5, on ? WHITE : GREY);
-        this.regions.add(new Region(x, y, w, 18, () -> {
+        boolean hover = inside(mouseX, mouseY, x, y, s, s);
+        GuiComponent.fill(pose, x, y, x + s, y + s, on ? 0xFFFFFFFF : hover ? 0xFF9A9AA8 : 0xFF55566A);
+        GuiComponent.fill(pose, x + 1, y + 1, x + s - 1, y + s - 1, hover ? 0xFF4A4E60 : 0xFF24252E);
+        // Two cards, one from another deck; dim when off.
+        GuiComponent.fill(pose, x + 4, y + 3, x + 10, y + 12, on ? 0xFF3F7BD6 : 0xFF2A3F66);
+        GuiComponent.fill(pose, x + 8, y + 6, x + 15, y + 16, 0xFF1A1C16);
+        GuiComponent.fill(pose, x + 9, y + 7, x + 14, y + 15, on ? 0xFFB8323A : 0xFF5E2A2E);
+        this.regions.add(new Region(x, y, s, s, () -> {
             OptimizerOverlay.click();
             this.weights.useOtherDecks = !this.weights.useOtherDecks;
             this.weightsChanged();
         }));
-        String note = on ? "Your deck's layouts may use them; Apply can't take them out (marked on the card). Re-run to apply."
-            : "Off: your deck's layouts keep to the binder, your inventory and the deck itself.";
-        int noteX = x + w + 8;
-        int noteW = screen.width - BinderLayout.JEI_CLEAR - BinderLayout.DEV_W - 8 - noteX;
-        if (noteW > 20) {
-            font.draw(pose, font.plainSubstrByWidth(note, noteW), noteX, y + 5, GREY);
-        }
         if (hover) {
-            this.tooltip = List.of(new TextComponent("Cards from my other decks"),
-                new TextComponent("§7On: your deck's own layouts may use cards from your other"),
-                new TextComponent("§7decks (Curio, inventory). Apply cannot take cards out of"),
-                new TextComponent("§7another deck, so it is greyed out for layouts that need them."),
+            this.tooltip = List.of(new TextComponent("Cards from my other decks: " + (on ? "§aon" : "§7off")),
+                new TextComponent("§7On: your Active deck's layouts may use cards from your"),
+                new TextComponent("§7other decks (Curio, inventory). Apply cannot take cards out"),
+                new TextComponent("§7of another deck, so it is greyed out for layouts that need them."),
                 new TextComponent("§7Previews always use every card you have."),
-                new TextComponent("§7Changing it lights Re-run."));
+                new TextComponent("§7Click to turn it " + (on ? "off" : "on") + "; it lights Re-run."));
+        }
+        int sx = x + s + 4;
+        boolean statusHover = inside(mouseX, mouseY, sx, y, s, s);
+        GuiComponent.fill(pose, sx, y, sx + s, y + s, statusHover ? 0xFFFFFFFF : 0xFF9A9AA8);
+        GuiComponent.fill(pose, sx + 1, y + 1, sx + s - 1, y + s - 1, statusHover ? 0xFF4A4E60 : 0xFF24252E);
+        font.draw(pose, "i", sx + (s - font.width("i")) / 2.0F + 0.5F, y + 5, WHITE);
+        this.regions.add(new Region(sx, y, s, s, () -> {
+        }));
+        if (statusHover) {
+            this.tooltip = this.strip.statusLines();
         }
     }
 
