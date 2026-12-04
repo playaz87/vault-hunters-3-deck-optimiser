@@ -168,6 +168,10 @@ final class ActiveStrip {
         if (queue == null || subject < 0) {
             return;
         }
+        if (queue.focusIndex() != subject) {
+            // Whatever the Best layouts box shows is searched first.
+            queue.focus(subject, this.owner.weights());
+        }
         SearchQueue.Deck deck = queue.deck(subject);
         if (!deck.captured()) {
             return;

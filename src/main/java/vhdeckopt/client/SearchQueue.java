@@ -18,7 +18,9 @@ import vhdeckopt.vault.VaultAdapter;
  * switching decks is instant once a deck has been searched.
  *
  * Order of work, whatever is picked first always jumping the queue:
- *  1. the full search of the deck on screen;
+ *  1. the full search of the deck on screen (the focus): when it needs a
+ *     thread and none is free, runs on other decks stop and go back in the
+ *     queue, to start over later;
  *  2. a quick pass over every deck (one short run each), for rough numbers;
  *  3. full searches of the player's own decks (not previews or core trials),
  *     or of every deck when made with fullForAll (the Best column).
@@ -55,6 +57,8 @@ final class SearchQueue {
         private int evaluators;
         private boolean quickAssigned;
         private int fullAssigned;
+        /** Runs of the full search that gave way to the focus, to run again. */
+        private final Deque<Integer> retry = new ArrayDeque<>();
         private int fullDone;
         private final List<Annealer.Result> fullRaw = new ArrayList<>();
         private double[] fullParts = new double[0];
@@ -131,7 +135,11 @@ final class SearchQueue {
     private final long seed = System.nanoTime();
 
     private volatile int generation;
-    private int focus;
+    private volatile int focus;
+    /** How many runs on other decks should give way now, so the focus gets threads (set under the queue's lock). */
+    private final java.util.concurrent.atomic.AtomicInteger yieldSlots = new java.util.concurrent.atomic.AtomicInteger();
+    /** Threads that stopped for the focus and have not yet taken new work: they count as on their way to it. */
+    private final java.util.concurrent.atomic.AtomicInteger onTheirWay = new java.util.concurrent.atomic.AtomicInteger();
     private boolean closed;
     private int nextCapture;
     private long quickStart;
@@ -235,6 +243,7 @@ final class SearchQueue {
             this.prepare(deck, weights);
             synchronized (this) {
                 this.addEvaluators(deck, this.searchedInFull(deck) || deck.index == this.focus ? this.fullWorkers() : 1);
+                this.updateYield();
                 this.notifyAll();
             }
         } catch (RuntimeException e) {
@@ -258,7 +267,7 @@ final class SearchQueue {
         return this.nextCapture < this.decks.size();
     }
 
-    /** Makes this deck the one on screen: its full search goes first. */
+    /** Makes this deck the one on screen: its full search goes first, and other runs give way to it. */
     void focus(int index, Weights weights) {
         Deck deck = this.decks.get(index);
         this.capture(deck, weights);
@@ -267,7 +276,44 @@ final class SearchQueue {
             if (deck.captured()) {
                 this.addEvaluators(deck, this.fullWorkers());
             }
+            this.updateYield();
             this.notifyAll();
+        }
+    }
+
+    /** The deck on screen, whose full search goes first. */
+    int focusIndex() {
+        return this.focus;
+    }
+
+    /**
+     * Takes over the finished results of the same deck from an earlier queue
+     * (call before begin), so it is not searched again. Only a deck whose
+     * quick and full searches are both done; anything else is searched as usual.
+     */
+    void adopt(int index, Deck old) {
+        Deck deck = this.decks.get(index);
+        if (old.problem == null || old.quick == null || old.full == null || deck.captured()) {
+            return;
+        }
+        synchronized (this) {
+            deck.problem = old.problem;
+            deck.viewEvaluator = old.viewEvaluator;
+            deck.scoring = old.scoring;
+            deck.required = old.required;
+            deck.resourceMinimum = old.resourceMinimum;
+            deck.currentMeetsTargets = old.currentMeetsTargets;
+            deck.currentScore = old.currentScore;
+            deck.quick = old.quick;
+            deck.full = old.full;
+            deck.quickNanos = old.quickNanos;
+            deck.fullNanos = old.fullNanos;
+            deck.fullAgree = old.fullAgree;
+            deck.fullRuns = old.fullRuns;
+            deck.quickAssigned = true;
+            deck.fullAssigned = this.restarts;
+            deck.fullDone = this.restarts;
+            deck.version = old.version + 1;
         }
     }
 
@@ -279,6 +325,7 @@ final class SearchQueue {
                 deck.quickAssigned = false;
                 deck.fullAssigned = 0;
                 deck.fullDone = 0;
+                deck.retry.clear();
                 deck.fullRaw.clear();
                 deck.fullParts = new double[0];
                 deck.quick = null;
@@ -294,8 +341,38 @@ final class SearchQueue {
             }
         }
         synchronized (this) {
+            // A deck taken over from an earlier queue has no evaluators of its own yet.
+            for (Deck deck : this.decks) {
+                if (deck.captured()) {
+                    this.addEvaluators(deck, this.searchedInFull(deck) || deck.index == this.focus ? this.fullWorkers() : 1);
+                }
+            }
+            this.updateYield();
             this.notifyAll();
         }
+    }
+
+    /**
+     * Guarded by the queue. How many runs on other decks should stop now: as
+     * many as the focus has runs waiting that it has evaluators free for.
+     */
+    private void updateYield() {
+        Deck focused = this.decks.get(this.focus);
+        int waiting = 0;
+        if (focused.captured() && focused.full == null) {
+            waiting = Math.max(0, this.restarts - focused.fullAssigned) + focused.retry.size();
+            waiting = Math.min(waiting, focused.free.size());
+        }
+        this.yieldSlots.set(Math.max(0, waiting - this.onTheirWay.get()));
+    }
+
+    /** A search thread asks whether its run should give way to the focus; true claims one of the places. */
+    private boolean giveWay(Unit unit) {
+        if (unit.deck.index != this.focus && this.yieldSlots.get() > 0 && this.yieldSlots.getAndDecrement() > 0) {
+            this.onTheirWay.incrementAndGet();
+            return true;
+        }
+        return false;
     }
 
     /** Builds a deck's scoring and required counts from the settings, and scores it as it is. */
@@ -471,10 +548,17 @@ final class SearchQueue {
     // ---- Search threads ----
 
     private void work() {
+        boolean gaveWay = false;
         while (true) {
             Unit unit;
             synchronized (this) {
+                if (gaveWay) {
+                    // Here now: no longer on the way.
+                    this.onTheirWay.decrementAndGet();
+                    gaveWay = false;
+                }
                 unit = this.next();
+                this.updateYield();
                 while (unit == null && !this.closed) {
                     try {
                         this.wait();
@@ -482,12 +566,13 @@ final class SearchQueue {
                         return;
                     }
                     unit = this.next();
+                    this.updateYield();
                 }
                 if (this.closed) {
                     return;
                 }
             }
-            this.run(unit);
+            gaveWay = this.run(unit);
         }
     }
 
@@ -532,7 +617,7 @@ final class SearchQueue {
     }
 
     private Unit fullUnit(Deck deck) {
-        if (!deck.captured() || deck.full != null || deck.fullAssigned >= this.restarts || deck.free.isEmpty()) {
+        if (!deck.captured() || deck.full != null || (deck.fullAssigned >= this.restarts && deck.retry.isEmpty()) || deck.free.isEmpty()) {
             return null;
         }
         if (deck.fullAssigned == 0) {
@@ -542,15 +627,29 @@ final class SearchQueue {
             deck.fullStart = System.nanoTime();
         }
         VaultAdapter.Evaluator evaluator = deck.free.poll();
-        int restart = deck.fullAssigned++;
+        int restart = deck.retry.isEmpty() ? deck.fullAssigned++ : deck.retry.poll();
+        if (deck.index == this.focus) {
+            this.updateYield();
+        }
         return new Unit(deck, true, restart, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum), this.generation);
     }
 
-    private void run(Unit unit) {
+    /** Runs one piece of work; true when it stopped early to give way to the focus. */
+    private boolean run(Unit unit) {
         Deck deck = unit.deck;
         long started = System.nanoTime();
         Annealer.Result result = null;
         List<Annealer.Result> merged = null;
+        boolean[] gaveWay = {false};
+        java.util.function.BooleanSupplier stop = () -> {
+            if (this.stale(unit)) {
+                return true;
+            }
+            if (!gaveWay[0] && this.giveWay(unit)) {
+                gaveWay[0] = true;
+            }
+            return gaveWay[0];
+        };
         try {
             DoubleConsumer progress = unit.full ? p -> {
                 synchronized (deck) {
@@ -564,8 +663,8 @@ final class SearchQueue {
             // A quick run gets one clean-up pass; on a big deck the full clean-up costs more than the run.
             result = Annealer.restart(unit.problem, unit.full ? this.iterations : this.quickIterations,
                 unit.full ? Integer.MAX_VALUE : 1, unit.restart,
-                this.seed + 104729L * deck.index, () -> this.stale(unit), progress);
-            if (!unit.full && !this.stale(unit)) {
+                this.seed + 104729L * deck.index, stop, progress);
+            if (!unit.full && !this.stale(unit) && !gaveWay[0]) {
                 merged = Annealer.merge(unit.problem, List.of(result));
             }
         } catch (Throwable t) {
@@ -574,7 +673,19 @@ final class SearchQueue {
 
         List<Annealer.Result> toMerge = null;
         synchronized (this) {
-            if (unit.generation == this.generation) {
+            if (unit.generation == this.generation && gaveWay[0]) {
+                // Stopped for the focus: run it again later, from the start.
+                if (unit.full) {
+                    deck.retry.add(unit.restart);
+                    synchronized (deck) {
+                        if (unit.restart < deck.fullParts.length) {
+                            deck.fullParts[unit.restart] = 0.0;
+                        }
+                    }
+                } else {
+                    deck.quickAssigned = false;
+                }
+            } else if (unit.generation == this.generation) {
                 if (unit.full) {
                     if (result != null) {
                         deck.fullRaw.add(result);
@@ -615,8 +726,10 @@ final class SearchQueue {
         }
         synchronized (this) {
             deck.free.add(unit.evaluator);
+            this.updateYield();
             this.notifyAll();
         }
+        return gaveWay[0];
     }
 
     /** Every deck has its quick result, or could not be read. */
