@@ -87,6 +87,8 @@ final class BestPanel {
 
     private Weights weights = new Weights();
     private Map<String, AutoCap> autoCaps = Map.of();
+    /** Where the previews' extra cards came from, for the status column. */
+    private String decksRead;
     /** Weights or caps changed since the last search: Re-run lights up. */
     private boolean settingsChanged;
     private SearchQueue queue;
@@ -196,6 +198,7 @@ final class BestPanel {
         this.slotDeck = VaultAdapter.binderDeck(this.menu).copy();
         this.slotSeen = this.slotDeck.copy();
         this.active = -1;
+        this.decksRead = null;
         this.squares.clear();
 
         List<VaultAdapter.DeckChoice> all = VaultAdapter.deckChoices(this.menu, this.mc.player, List.of());
@@ -234,14 +237,35 @@ final class BestPanel {
         this.autoCaps = OptimizerOverlay.readAutoCaps(this.mc.player);
         // Stats only for now: required cards and the Bounty target are left out (see SearchQueue).
         this.queue = new SearchQueue(choices, spare, this.autoCaps, this.weights, true, true);
-        if (activeDeck != null) {
-            // Previews may use your deck's cards too: you would move them into the new deck.
-            List<VaultAdapter.Sourced> yours = new ArrayList<>();
-            for (ItemStack card : VaultAdapter.deckCards(activeDeck)) {
-                yours.add(new VaultAdapter.Sourced(card, "Your deck"));
+        // Previews may use every card you have: the cards in all your decks (the binder's slot, the
+        // one you wear, those in your inventory) exist whichever slot their deck is in. So this pool is
+        // the same whichever deck is Active. Your Active deck's own layouts keep to the binder, your
+        // inventory and its own cards: Apply cannot take cards out of another deck.
+        List<VaultAdapter.Sourced> inDecks = new ArrayList<>();
+        int slotCards = 0;
+        int wornCards = 0;
+        int inventoryCards = 0;
+        int inventoryDecks = 0;
+        for (VaultAdapter.DeckChoice choice : all) {
+            if (choice.isPreview() || choice.isCoreTrial()) {
+                continue;
             }
-            this.queue.previewCards(yours);
+            List<ItemStack> cards = VaultAdapter.deckCards(choice);
+            for (ItemStack card : cards) {
+                inDecks.add(new VaultAdapter.Sourced(card, choice.label()));
+            }
+            if (choice.inBinder()) {
+                slotCards += cards.size();
+            } else if (choice.label().startsWith("Equipped")) {
+                wornCards += cards.size();
+            } else {
+                inventoryCards += cards.size();
+                inventoryDecks++;
+            }
         }
+        this.queue.previewCards(inDecks);
+        this.decksRead = "Read your decks: " + inDecks.size() + " cards (slot " + slotCards + ", Curio " + wornCards
+            + ", " + inventoryDecks + (inventoryDecks == 1 ? " deck" : " decks") + " in your inventory " + inventoryCards + ").";
         // The Active deck's full search goes first; a square clicked later jumps the queue.
         int focus = this.selectedIndex();
         this.queue.focus(this.active >= 0 ? this.active : Math.max(focus, 0), this.weights);
@@ -298,6 +322,10 @@ final class BestPanel {
 
     BinderCache cache() {
         return this.cache;
+    }
+
+    String decksRead() {
+        return this.decksRead;
     }
 
     boolean settingsChanged() {
