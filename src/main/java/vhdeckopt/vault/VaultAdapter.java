@@ -347,6 +347,24 @@ public final class VaultAdapter {
         return choices;
     }
 
+    /**
+     * Every deck you have, by place, live (not copies): the binder slot's, the
+     * Curio slot's, then one entry per inventory slot (EMPTY where there is no
+     * deck). Client side; for noticing when a deck is moved, added or taken away.
+     */
+    public static List<ItemStack> yourDecks(AbstractContainerMenu menu, Player player) {
+        List<ItemStack> out = new ArrayList<>();
+        out.add(binderDeck(menu));
+        if (player != null) {
+            ItemStack equipped = equippedDeck(player);
+            out.add(isDeck(equipped) ? equipped : ItemStack.EMPTY);
+            for (ItemStack stack : player.getInventory().items) {
+                out.add(isDeck(stack) ? stack : ItemStack.EMPTY);
+            }
+        }
+        return out;
+    }
+
     private static boolean isDeck(ItemStack stack) {
         return !stack.isEmpty() && stack.getItem() instanceof CardDeckItem
             && CardDeckItem.getCardDeck(stack).map(deck -> !deck.getSlots().isEmpty()).orElse(false);

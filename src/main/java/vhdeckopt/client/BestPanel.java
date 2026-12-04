@@ -82,8 +82,11 @@ final class BestPanel {
     /** Ticks until Best searches again (a new deck in the slot, new binder cards); -1 for none. */
     private int restartIn = -1;
     /** The deck in the binder's slot when the search started, and as last seen. */
-    private ItemStack slotDeck = ItemStack.EMPTY;
-    private ItemStack slotSeen = ItemStack.EMPTY;
+    /** Your decks by place (see VaultAdapter.yourDecks) when the search started, and as last seen. */
+    private List<ItemStack> decksAtStart = List.of();
+    private List<ItemStack> decksSeen = List.of();
+    /** The pending search must start from scratch (cards or cores changed, or Apply moved cards). */
+    private boolean restartFull;
 
     private Weights weights = new Weights();
     private Map<String, AutoCap> autoCaps = Map.of();
@@ -153,6 +156,7 @@ final class BestPanel {
         this.activeKey = "slot";
         this.listOpen = false;
         this.restartIn = -1;
+        this.restartFull = false;
         this.message = "Reading the binder...";
         ClientHooks.requestBinder();
         ClientHooks.requestCores();
@@ -183,6 +187,7 @@ final class BestPanel {
     void coresArrived() {
         if (this.started) {
             this.restartIn = SETTLE_TICKS;
+            this.restartFull = true;
         }
     }
 
@@ -190,6 +195,7 @@ final class BestPanel {
     void binderArrived() {
         if (this.started) {
             this.restartIn = SETTLE_TICKS;
+            this.restartFull = true;
         }
     }
 
@@ -205,20 +211,81 @@ final class BestPanel {
             }
             return;
         }
-        ItemStack now = VaultAdapter.binderDeck(this.menu);
-        if (!ItemStack.matches(now, this.slotSeen)) {
-            this.slotSeen = now.copy();
-            this.restartIn = ItemStack.matches(now, this.slotDeck) ? -1 : SETTLE_TICKS;
+        // Your decks (slot, Curio, inventory): a change searches again, once it settles. Putting
+        // everything back as it was calls that off (unless something else needs the search).
+        List<ItemStack> now = VaultAdapter.yourDecks(this.menu, this.mc.player);
+        if (!sameStacks(now, this.decksSeen)) {
+            this.decksSeen = copies(now);
+            if (sameStacks(now, this.decksAtStart)) {
+                if (!this.restartFull) {
+                    this.restartIn = -1;
+                }
+            } else {
+                this.restartIn = Math.max(this.restartIn, SETTLE_TICKS);
+            }
         }
-        if (this.restartIn > 0 && --this.restartIn == 0) {
+        // Nothing starts while something is on the cursor: a deck being carried is in none of
+        // your places yet, and would be missed (its type gone from Best until the next search).
+        boolean carrying = !this.menu.getCarried().isEmpty();
+        if (this.restartIn > 0 && !carrying && --this.restartIn == 0) {
             this.restartIn = -1;
-            this.start();
+            // The same decks, only moved: the deck types keep their results (they use every card you have).
+            boolean keep = !this.restartFull && !this.settingsChanged && sameDecks(this.decksSeen, this.decksAtStart);
+            this.restartFull = false;
+            this.start(keep ? this.queue : null);
             return;
         }
         if (this.queue != null) {
             // Read the decks a few at a time, so the binder never freezes.
             this.queue.captureSome(this.weights, 8_000_000L);
         }
+    }
+
+    private static List<ItemStack> copies(List<ItemStack> stacks) {
+        List<ItemStack> out = new ArrayList<>(stacks.size());
+        for (ItemStack stack : stacks) {
+            out.add(stack.copy());
+        }
+        return out;
+    }
+
+    /** The same stacks in the same places. */
+    private static boolean sameStacks(List<ItemStack> a, List<ItemStack> b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (!ItemStack.matches(a.get(i), b.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The same decks, wherever they are now. */
+    private static boolean sameDecks(List<ItemStack> a, List<ItemStack> b) {
+        List<ItemStack> left = new ArrayList<>();
+        for (ItemStack stack : b) {
+            if (!stack.isEmpty()) {
+                left.add(stack);
+            }
+        }
+        for (ItemStack stack : a) {
+            if (stack.isEmpty()) {
+                continue;
+            }
+            boolean found = false;
+            for (int i = 0; i < left.size() && !found; i++) {
+                if (ItemStack.matches(stack, left.get(i))) {
+                    left.remove(i);
+                    found = true;
+                }
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return left.isEmpty();
     }
 
     /** Reads the decks and starts searching them. */
@@ -238,8 +305,8 @@ final class BestPanel {
         this.weights = Weights.load(this.configFile);
         this.settingsChanged = false;
         this.strip.reset();
-        this.slotDeck = VaultAdapter.binderDeck(this.menu).copy();
-        this.slotSeen = this.slotDeck.copy();
+        this.decksAtStart = copies(VaultAdapter.yourDecks(this.menu, this.mc.player));
+        this.decksSeen = this.decksAtStart;
         this.active = -1;
         this.decksRead = null;
         this.squares.clear();
@@ -516,6 +583,7 @@ final class BestPanel {
         if (applied) {
             ClientHooks.requestBinder();
             this.restartIn = ClientHooks.serverSendsBinder() ? 60 : SETTLE_TICKS;
+            this.restartFull = true;
         }
     }
 

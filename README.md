@@ -166,8 +166,10 @@ other decks stop and go back in the queue. Picking another Active deck keeps
 the deck types' finished results (their cards are every card you have, so
 they do not change), and only the new Active deck and its core trials are
 searched; unless weights or caps changed since the last run. It waits for the server's
-copy of the whole binder, then searches again when a different deck goes
-into the slot or the binder's cards change. It uses the weights and caps
+copy of the whole binder, then searches again when the binder's cards
+change, or when one of your decks (slot, Curio, inventory) is moved, added or
+taken away; never while something is on the cursor, so a deck being carried
+is not missed. Decks that were only moved keep the deck types' results. It uses the weights and caps
 shared with the old panel, and searches weighted stats only: required cards and
 the Bounty target are left out (they belong to a later resource mode).
 
