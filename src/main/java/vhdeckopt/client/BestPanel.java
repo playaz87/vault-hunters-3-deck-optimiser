@@ -683,7 +683,7 @@ final class BestPanel {
             Font font = this.mc.font;
             int width = 0;
             for (Component line : lines) {
-                width = Math.max(width, font.width(line));
+                width = Math.max(width, font.width(line.getString()));
             }
             mouseX = Math.max(-9, right - 3 - width - 12);
         }
