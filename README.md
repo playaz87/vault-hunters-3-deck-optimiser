@@ -108,7 +108,9 @@ At the bottom, between JEI's two corner buttons, two small icons with their
 words on hover. **Cards from my other decks** (two cards, lit when on; off by
 default): click it to let your deck's own layouts use cards from your other
 decks; Apply is greyed out for layouts that need them, since it cannot take
-cards out of another deck. Changing it lights Re-run. **Status** (`i`): hover
+cards out of another deck. Clicking it searches your Active deck (and its
+core trials) again at once with its new cards; the deck types keep their
+results, since they always use every card. **Status** (`i`): hover
 it to see how much of the binder has been read, how many cards were read from
 your decks, where cores came from, how far the search has got, and what Apply
 did. **All decks (dev)**, at the right, opens the old panel below, for
