@@ -969,7 +969,8 @@ final class BestPanel {
     /**
      * The bottom row, between JEI's corner buttons: two small icons, their
      * words only on hover. Cards from my other decks: click to turn it on or
-     * off (two cards, lit when on). Status: hover to read what has been read
+     * off (two cards, lit when on); your Active deck is searched again at once
+     * with its new cards. Status: hover to read what has been read
      * and how far the search has got.
      */
     private void drawJeiRow(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
@@ -987,7 +988,11 @@ final class BestPanel {
         this.regions.add(new Region(x, y, s, s, () -> {
             OptimizerOverlay.click();
             this.weights.useOtherDecks = !this.weights.useOtherDecks;
-            this.weightsChanged();
+            this.weights.save(this.configFile);
+            // The card pools are set when a search starts, so start one now. It only changes your
+            // Active deck's cards (and its core trials'): the deck types keep their results, as
+            // when the Active deck changes, unless weights or caps changed since the last run.
+            this.start(this.settingsChanged ? null : this.queue);
         }));
         if (hover) {
             this.tooltip = List.of(new TextComponent("Cards from my other decks: " + (on ? "§aon" : "§7off")),
@@ -995,7 +1000,7 @@ final class BestPanel {
                 new TextComponent("§7other decks (Curio, inventory). Apply cannot take cards out"),
                 new TextComponent("§7of another deck, so it is greyed out for layouts that need them."),
                 new TextComponent("§7Previews always use every card you have."),
-                new TextComponent("§7Click to turn it " + (on ? "off" : "on") + "; it lights Re-run."));
+                new TextComponent("§7Click to turn it " + (on ? "off" : "on") + ": your deck is searched again at once."));
         }
         int sx = x + s + 4;
         boolean statusHover = inside(mouseX, mouseY, sx, y, s, s);
