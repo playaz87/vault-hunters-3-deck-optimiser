@@ -197,7 +197,13 @@ searched; unless weights or caps changed since the last run. It waits for the se
 copy of the whole binder, then searches again when the binder's cards
 change, or when one of your decks (slot, Curio, inventory) is moved, added or
 taken away; never while something is on the cursor, so a deck being carried
-is not missed. Decks that were only moved keep the deck types' results. It uses the weights and caps
+is not missed. Decks that were only moved keep the deck types' results.
+Decks are told apart by what they are (type, sockets, the card in each slot,
+cores), not their item data, which Vault rewrites whenever a deck goes into
+the binder's slot. A deck you made Active before, unchanged and in the same
+place, keeps its finished search (and its core trials') while the binder is
+open, so switching back to it is instant; changing the binder's cards,
+weights or caps, or an Apply, forgets them. It uses the weights and caps
 shared with the old panel, and searches weighted stats only: required cards and
 the Bounty target are left out (they belong to a later resource mode).
 

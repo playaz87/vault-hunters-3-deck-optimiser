@@ -369,6 +369,36 @@ public final class VaultAdapter {
         return out;
     }
 
+    /**
+     * What a deck is, whatever its NBT looks like: its type, sockets, the card
+     * in each slot (keyed as the search keys cards) and its cores. Vault
+     * rewrites a deck's NBT each time it goes into the binder's slot, so two
+     * stacks of the same deck need not match; their signatures do. "" for no deck.
+     */
+    public static String deckSignature(ItemStack stack) {
+        if (!isDeck(stack)) {
+            return "";
+        }
+        CardDeck deck = CardDeckItem.getCardDeck(stack).orElse(null);
+        if (deck == null) {
+            return "unreadable deck";
+        }
+        StringBuilder out = new StringBuilder(deckType(stack)).append('#').append(deck.getSocketCount());
+        List<CardPos> slots = new ArrayList<>(deck.getSlots());
+        slots.sort(Comparator.<CardPos>comparingInt(pos -> pos.y).thenComparingInt(pos -> pos.x));
+        for (CardPos pos : slots) {
+            out.append(';').append(pos.x).append(',').append(pos.y);
+            Card card = deck.getCard(pos).orElse(null);
+            if (card != null && !card.getEntries().isEmpty()) {
+                out.append('=').append(cardKey(CardItem.create(card)));
+            }
+        }
+        for (DeckModifier<?> modifier : deck.getModifiers()) {
+            out.append('|').append(modifier.writeNbt().map(String::valueOf).orElse(String.valueOf(modifier.getId())));
+        }
+        return out.toString();
+    }
+
     private static boolean isDeck(ItemStack stack) {
         return !stack.isEmpty() && stack.getItem() instanceof CardDeckItem
             && CardDeckItem.getCardDeck(stack).map(deck -> !deck.getSlots().isEmpty()).orElse(false);
