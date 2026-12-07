@@ -216,6 +216,7 @@ final class BestPanel {
         this.menu = menu;
         this.started = false;
         this.waited = 0;
+        this.vaultDeckHidden = false;
         // Each time the binder opens, start on the deck in its slot.
         this.activeKey = "slot";
         this.listOpen = false;
@@ -838,6 +839,39 @@ final class BestPanel {
     /** Whether the Active deck is drawn over Vault's deck area (it is not the deck in the binder's slot). */
     private boolean covers() {
         return this.placement.equals("CURIO") || this.placement.equals("INVENTORY");
+    }
+
+    /** Whether Vault's deck slots are switched off by us (see syncVaultDeck). */
+    private boolean vaultDeckHidden;
+
+    /**
+     * Before each frame: while a Curio or inventory deck is drawn over Vault's
+     * deck area, Vault's own deck slots are switched off (on this side only), so
+     * it draws nothing of the slot's deck there, whatever its shape: Vault
+     * sizes its deck panel from the slots that are on, and skips it when none
+     * are. Switched-off slots can't be clicked. Otherwise they are put back by
+     * Vault's own rule (a slot is on when the slot's deck has it).
+     */
+    void syncVaultDeck(AbstractContainerScreen<?> screen) {
+        if (!(this.menu instanceof iskallia.vault.container.CardBinderContainer binder) || screen.getMenu() != this.menu) {
+            return;
+        }
+        boolean hide = BinderLayout.isPlaced(screen) && this.covers();
+        if (!hide && !this.vaultDeckHidden) {
+            return;
+        }
+        List<iskallia.vault.container.inventory.CardDeckContainerMenu.DeckSlot> slots = binder.getDeckSlots();
+        if (hide) {
+            for (var slot : slots) {
+                slot.setActive(false);
+            }
+        } else {
+            var deck = binder.getDeckContainer();
+            for (int i = 0; i < slots.size(); i++) {
+                slots.get(i).setActive(deck != null && deck.getSlotMapping().containsKey(i));
+            }
+        }
+        this.vaultDeckHidden = hide;
     }
 
     /** Makes a deck Active ("slot", "curio", "inv:<n>"); picking the Active one again goes back to the binder slot's deck. */
@@ -1541,7 +1575,6 @@ final class BestPanel {
             SearchQueue.Deck deck = this.queue.deck(this.active);
             int left = screen.getGuiLeft() + BinderLayout.STATS_LEFT;
             int right = screen.getGuiLeft() + BinderLayout.STATS_RIGHT;
-            int top = screen.getGuiTop() + BinderLayout.COVER_TOP;
             int deckBottom = screen.getGuiTop() + BinderLayout.DECK_BOTTOM;
             // Vault's cards sit at z 200 (their count text at 300) and tooltips at 400. With the depth test
             // on (it is off until something turns it on, like a tooltip) and ours at 310, ours covers
@@ -1549,7 +1582,8 @@ final class BestPanel {
             RenderSystem.enableDepthTest();
             pose.pushPose();
             pose.translate(0.0, 0.0, 310.0);
-            GuiComponent.fill(pose, left, top, right, deckBottom + 1, 0xF0101018);
+            // No backing: Vault's own deck is switched off underneath (see syncVaultDeck), so this sits on
+            // the world like Vault's view does.
             if (!deck.captured()) {
                 font.draw(pose, deck.captureError != null ? deck.captureError : "Reading the deck...", left + 4, deckBottom - 12, GREY);
             } else {

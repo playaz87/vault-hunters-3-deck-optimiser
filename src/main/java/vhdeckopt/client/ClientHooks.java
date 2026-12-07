@@ -177,14 +177,65 @@ public final class ClientHooks {
     }
 
     /** Each time Vault builds the binder screen (opening, resizing), slide it to the corner. */
+    /** True while the binder screen is drawn at BINDER_SCALE in place of the player's own GUI scale. */
+    private static boolean scaleForced;
+    /** True while re-laying the screen at the new scale (the nested setup does the placing). */
+    private static boolean rescaling;
+
     @SubscribeEvent
     public static void onInit(ScreenEvent.InitScreenEvent.Post event) {
         AbstractContainerScreen<?> screen = binder(event.getScreen());
         if (screen != null) {
+            if (!rescaling && forceScale(screen)) {
+                return;
+            }
             BinderLayout.place(screen);
             if (BinderLayout.isPlaced(screen) && !BEST.isFor(screen.getMenu())) {
                 BEST.open(screen.getMenu());
             }
+        }
+    }
+
+    /**
+     * The binder is laid out for GUI scale 3: at any other scale, if the window
+     * is big enough, switch to 3 for as long as the binder is open and lay the
+     * screen out again at once, before its first frame is drawn (no flicker).
+     * The player's own setting is never changed; onOpen puts their scale back.
+     * Also catches the window being resized with the binder open. True when it
+     * re-laid the screen.
+     */
+    private static boolean forceScale(AbstractContainerScreen<?> screen) {
+        Minecraft mc = Minecraft.getInstance();
+        com.mojang.blaze3d.platform.Window window = mc.getWindow();
+        int scale = BinderLayout.BINDER_SCALE;
+        if (window.getGuiScale() == scale) {
+            return false;
+        }
+        int width = (int) Math.ceil(window.getWidth() / (double) scale);
+        int height = (int) Math.ceil(window.getHeight() / (double) scale);
+        if (!BinderLayout.fits(width, height)) {
+            // Too small at 3: the player's scale stays, and the Best button says why.
+            return false;
+        }
+        window.setGuiScale(scale);
+        scaleForced = true;
+        rescaling = true;
+        try {
+            screen.resize(mc, window.getGuiScaledWidth(), window.getGuiScaledHeight());
+        } finally {
+            rescaling = false;
+        }
+        return true;
+    }
+
+    /** Another screen (or none) is opening: put the player's own GUI scale back first, before it is laid out. */
+    @SubscribeEvent
+    public static void onOpen(net.minecraftforge.client.event.ScreenOpenEvent event) {
+        if (scaleForced && binder(event.getScreen()) == null) {
+            Minecraft mc = Minecraft.getInstance();
+            com.mojang.blaze3d.platform.Window window = mc.getWindow();
+            window.setGuiScale(window.calculateScale(mc.options.guiScale, mc.isEnforceUnicode()));
+            scaleForced = false;
         }
     }
 
@@ -210,6 +261,7 @@ public final class ClientHooks {
         if (screen == null) {
             return;
         }
+        BEST.syncVaultDeck(screen);
         if (overlay != null) {
             event.setCanceled(true);
         } else if (BEST.hidesVaultAt(screen, mouseX, mouseY)) {
@@ -259,16 +311,26 @@ public final class ClientHooks {
         int y = button[1];
         boolean hover = overButton(screen, mouseX, mouseY);
         boolean placed = BinderLayout.isPlaced(screen);
-        GuiComponent.fill(pose, x, y, x + button[2], y + button[3], placed ? 0xFF55566A : 0xFF000000);
+        // Not placed: the window is too small for the layout at GUI scale 3, so Best is greyed out.
+        GuiComponent.fill(pose, x, y, x + button[2], y + button[3], placed ? 0xFF55566A : 0xFF3A3B46);
         GuiComponent.fill(pose, x + 1, y + 1, x + button[2] - 1, y + button[3] - 1,
-            hover ? (placed ? 0xFF4A4E60 : 0xFF7C6FB0) : (placed ? 0xFF2B2B33 : 0xFF4A4A58));
+            placed ? (hover ? 0xFF4A4E60 : 0xFF2B2B33) : 0xFF24252E);
         Minecraft mc = Minecraft.getInstance();
         String label = placed ? "All decks (dev)" : "Best";
-        mc.font.draw(pose, label, x + (button[2] - mc.font.width(label)) / 2.0F, y + (button[3] - 8) / 2.0F, placed ? 0x9A9AA2 : 0xFFFFFF);
+        mc.font.draw(pose, label, x + (button[2] - mc.font.width(label)) / 2.0F, y + (button[3] - 8) / 2.0F, placed ? 0x9A9AA2 : 0x6A6C74);
         if (hover) {
-            List<Component> lines = List.of(
-                new TextComponent("The old optimizer panel"),
-                new TextComponent("§7Kept for comparing numbers. Escape comes back here."));
+            List<Component> lines;
+            if (placed) {
+                lines = List.of(new TextComponent("The old optimizer panel"),
+                    new TextComponent("§7Kept for comparing numbers. Escape comes back here."));
+            } else {
+                int[] need = BinderLayout.minimumPixels();
+                com.mojang.blaze3d.platform.Window window = mc.getWindow();
+                lines = List.of(new TextComponent("Best needs a bigger window"),
+                    new TextComponent("§7It is laid out for GUI scale 3, and needs a window of at least"),
+                    new TextComponent("§7" + need[0] + " x " + need[1] + " pixels for that (yours: " + window.getWidth() + " x "
+                        + window.getHeight() + "). Make the window bigger or go fullscreen."));
+            }
             screen.renderComponentTooltip(pose, lines, mouseX, mouseY);
         } else if (placed) {
             BEST.renderTooltip(pose, screen, mouseX, mouseY);
@@ -298,6 +360,9 @@ public final class ClientHooks {
             if (overlay.mouseClicked(event.getMouseX(), event.getMouseY())) {
                 closeOverlay();
             }
+            event.setCanceled(true);
+        } else if (event.getButton() == 0 && overButton(screen, event.getMouseX(), event.getMouseY()) && !BinderLayout.isPlaced(screen)) {
+            // Greyed out: the window is too small (see drawAfterVault). Ours, so Vault does not get the click.
             event.setCanceled(true);
         } else if (event.getButton() == 0 && overButton(screen, event.getMouseX(), event.getMouseY())) {
             OptimizerOverlay.click();

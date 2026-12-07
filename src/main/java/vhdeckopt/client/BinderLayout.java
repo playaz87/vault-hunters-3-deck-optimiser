@@ -108,7 +108,9 @@ final class BinderLayout {
     static void place(AbstractContainerScreen<?> screen) {
         int left = screen.width - MARGIN - VAULT_RIGHT;
         int top = screen.height - JEI_ROW - GROUP_BOTTOM;
-        if (left + PREVIEW_LEFT < 120 || top + VAULT_TOP < 60) {
+        // Written for GUI scale 3 (see ClientHooks.forceScale): at any other scale, the old button only.
+        if (!fits(screen.width, screen.height)
+            || net.minecraft.client.Minecraft.getInstance().getWindow().getGuiScale() != BINDER_SCALE) {
             placed = null;
             return;
         }
@@ -170,6 +172,23 @@ final class BinderLayout {
     }
 
     /** Whether this screen is the binder we slid into the corner. */
+    /** The GUI scale everything here is laid out for. */
+    static final int BINDER_SCALE = 3;
+
+    /** Whether a screen this big (in GUI units) has room for the whole layout. */
+    static boolean fits(int width, int height) {
+        int left = width - MARGIN - VAULT_RIGHT;
+        int top = height - JEI_ROW - GROUP_BOTTOM;
+        return left + PREVIEW_LEFT >= 120 && top + VAULT_TOP >= 60;
+    }
+
+    /** The smallest window, in pixels, the layout fits at BINDER_SCALE: {width, height}. */
+    static int[] minimumPixels() {
+        int width = 120 - PREVIEW_LEFT + MARGIN + VAULT_RIGHT;
+        int height = 60 - VAULT_TOP + JEI_ROW + GROUP_BOTTOM;
+        return new int[]{width * BINDER_SCALE, height * BINDER_SCALE};
+    }
+
     static boolean isPlaced(AbstractContainerScreen<?> screen) {
         return screen != null && screen == placed;
     }
