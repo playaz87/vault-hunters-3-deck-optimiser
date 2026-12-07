@@ -254,6 +254,7 @@ final class BestPanel {
         this.started = false;
         this.waited = 0;
         this.vaultDeckHidden = false;
+        this.columnScroll = 0;
         // Each time the binder opens, start on the deck in its slot.
         this.activeKey = "slot";
         this.listOpen = false;
@@ -1114,6 +1115,10 @@ final class BestPanel {
         return this.placement.equals("CURIO") || this.placement.equals("INVENTORY");
     }
 
+    /** How far the Best column is scrolled (pixels), and its clip {right, top, bottom} as last drawn. */
+    private int columnScroll;
+    private int[] columnClip = {0, 0, 0};
+
     /** Whether Vault's deck slots are switched off by us (see syncVaultDeck). */
     private boolean vaultDeckHidden;
 
@@ -1400,6 +1405,10 @@ final class BestPanel {
         if (!BinderLayout.isPlaced(screen)) {
             return false;
         }
+        if (mouseX < this.columnClip[0] && mouseY >= this.columnClip[1] && mouseY < this.columnClip[2]) {
+            this.columnScroll = Math.max(0, this.columnScroll - (int) Math.signum(delta) * 12);
+            return true;
+        }
         if (inside(mouseX, mouseY, BinderLayout.previewLeft(screen), BinderLayout.statsTop(screen),
             BinderLayout.previewRight(screen) - BinderLayout.previewLeft(screen), BinderLayout.vaultBottom(screen) - BinderLayout.statsTop(screen))) {
             if (this.previewScroll.lines > this.previewScroll.rows) {
@@ -1456,149 +1465,51 @@ final class BestPanel {
         }
         y += 22;
 
-        // The column narrows with the window: lines wrap rather than run into the boxes beside it.
-        y = this.wrapped(pose, font, new TextComponent("Deck types you have unlocked"), x, y, columnW - 12, WHITE);
+        // Everything under the tabs scrolls (mouse wheel), clipped to the column above the bottom row,
+        // so it fits however short or narrow the window. Out of sight is out of reach: no hover, no clicks.
+        int clipTop = y - 2;
+        int clipBottom = screen.height - BinderLayout.JEI_ROW - 2;
+        boolean mouseIn = mouseX >= 0 && mouseX < columnW && mouseY >= clipTop && mouseY < clipBottom;
+        int firstRegion = this.regions.size();
+        com.mojang.blaze3d.platform.Window window = this.mc.getWindow();
+        double guiScale = window.getGuiScale();
+        RenderSystem.enableScissor(0, (int) (window.getHeight() - clipBottom * guiScale), (int) (columnW * guiScale),
+            (int) ((clipBottom - clipTop) * guiScale));
+        int end;
+        try {
+            end = this.drawColumn(pose, font, screen, x, y - this.columnScroll, columnW, mouseIn ? mouseX : -10000, mouseIn ? mouseY : -10000);
+        } finally {
+            RenderSystem.disableScissor();
+        }
+        for (int i = this.regions.size() - 1; i >= firstRegion; i--) {
+            Region region = this.regions.get(i);
+            int top = Math.max(region.y(), clipTop);
+            int bottom = Math.min(region.y() + region.h(), clipBottom);
+            if (bottom <= top) {
+                this.regions.remove(i);
+            } else if (top != region.y() || bottom != region.y() + region.h()) {
+                this.regions.set(i, new Region(region.x(), top, region.w(), bottom - top, region.action()));
+            }
+        }
+        int contentH = end - y + this.columnScroll;
+        int viewH = clipBottom - clipTop;
+        this.columnScroll = Math.max(0, Math.min(this.columnScroll, contentH - viewH + 4));
+        this.columnClip = new int[]{columnW, clipTop, clipBottom};
+        if (contentH > viewH) {
+            // A scroll bar down the column's right edge.
+            int thumbH = Math.max(8, viewH * viewH / contentH);
+            int thumbY = clipTop + (viewH - thumbH) * this.columnScroll / Math.max(1, contentH - viewH + 4);
+            GuiComponent.fill(pose, columnW - 3, clipTop, columnW - 1, clipBottom, 0xFF2B2B33);
+            GuiComponent.fill(pose, columnW - 3, thumbY, columnW - 1, thumbY + thumbH, 0xFF9A9AA8);
+        }
         SearchQueue queue = this.queue;
         if (queue == null) {
-            font.draw(pose, font.plainSubstrByWidth(this.message == null ? "Reading the decks..." : this.message, columnW - 12), x, y, GREY);
             this.strip.render(pose, screen, mouseX, mouseY);
             return;
         }
         SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
-        String against = activeDeck == null ? "no deck (none in the slot or equipped)" : this.activeDescription();
-        y = this.wrapped(pose, font, new TextComponent("Gain = best layout vs " + against + "."), x, y, columnW - 12, GREY) + 3;
-
         Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
-        String activeType = activeDeck == null ? "" : activeDeck.choice.type();
         int selected = this.selectedIndex();
-        int base = this.baseIndex();
-
-        // The deck types, in rows by the most sockets each can have; a row only when some type has that many.
-        java.util.TreeMap<Integer, List<Integer>> rows = new java.util.TreeMap<>();
-        for (int index : this.squares) {
-            rows.computeIfAbsent(Math.max(0, queue.deck(index).choice.sockets()), k -> new ArrayList<>()).add(index);
-        }
-        int labelW = 34;
-        int perRow = Math.max(1, (columnW - 2 * x - labelW + (PITCH_X - SQUARE)) / PITCH_X);
-        boolean coreLines = !this.statCores.isEmpty();
-        int pitchY = coreLines ? PITCH_Y_CORES : PITCH_Y;
-        for (Map.Entry<Integer, List<Integer>> row : rows.entrySet()) {
-            font.draw(pose, row.getKey() + " core", x, y + 7, GREY);
-            List<Integer> types = row.getValue();
-            for (int i = 0; i < types.size(); i++) {
-                int index = types.get(i);
-                SearchQueue.Deck deck = queue.deck(index);
-                boolean yours = deck.choice.type().equals(activeType) && !activeType.isEmpty();
-                int sx = x + labelW + (i % perRow) * PITCH_X;
-                int sy = y + (i / perRow) * pitchY;
-                this.drawSquare(pose, font, sx, sy, index, deck.choice.icon(), yours, activeScore, activeDeck, base, mouseX, mouseY);
-                if (coreLines && row.getKey() > 0) {
-                    this.drawCoreLine(pose, font, sx, sy + SQUARE + 10, index, activeScore, mouseX, mouseY);
-                }
-            }
-            y += ((types.size() + perRow - 1) / perRow) * pitchY;
-        }
-        y += 2;
-
-        // The legend: gold, and the dot.
-        net.minecraft.network.chat.MutableComponent legend = new TextComponent("Gold").withStyle(style -> style.withColor(GOLD))
-            .append(new TextComponent(": in the preview.  ").withStyle(style -> style.withColor(GREY)))
-            .append(new TextComponent("Dot").withStyle(style -> style.withColor(this.activeColour() & 0xFFFFFF)))
-            .append(new TextComponent(": your deck's type.").withStyle(style -> style.withColor(GREY)));
-        y = this.wrapped(pose, font, legend, x, y, columnW - 12, GREY) + 6;
-
-        // The gold deck's sockets: the cores picked for it. Click one to take it out.
-        int sockets = this.goldSockets();
-        if (base < 0) {
-            y = this.wrapped(pose, font, new TextComponent("Gold deck: pick a deck type above."), x, y, columnW - 12, GREY) + 4;
-        } else {
-            VaultAdapter.DeckChoice choice = queue.deck(base).choice;
-            int fewest = Math.max(0, choice.socketsMin());
-            String count = sockets == 0 ? "no sockets" : fewest < sockets ? fewest + "-" + sockets + " sockets" : sockets + (sockets == 1 ? " socket" : " sockets");
-            net.minecraft.network.chat.MutableComponent line = new TextComponent("Gold deck: " + typeName(choice)).withStyle(style -> style.withColor(GOLD))
-                .append(new TextComponent("  " + count).withStyle(style -> style.withColor(GREY)));
-            y = this.wrapped(pose, font, line, x, y, columnW - 12, GOLD) + 2;
-            for (int i = 0; i < sockets; i++) {
-                int sx = x + i * PITCH_X;
-                boolean filled = i < this.goldCores.size();
-                boolean hover = inside(mouseX, mouseY, sx, y, SQUARE, SQUARE);
-                GuiComponent.fill(pose, sx, y, sx + SQUARE, y + SQUARE, filled ? BinderLayout.GOLD : hover ? 0xFF9A9AA8 : 0xFF55566A);
-                GuiComponent.fill(pose, sx + 1, y + 1, sx + SQUARE - 1, y + SQUARE - 1, filled ? 0xFF2A2B33 : 0xFF1C1D23);
-                if (filled) {
-                    this.renderItem(this.goldCores.get(i), sx + 3, y + 3, 1.0F);
-                    final int socket = i;
-                    this.regions.add(new Region(sx, y, SQUARE, SQUARE, () -> this.clickSocket(socket)));
-                }
-                if (hover) {
-                    if (filled) {
-                        List<Component> lines = new ArrayList<>(this.itemTooltip(this.goldCores.get(i)));
-                        lines.add(new TextComponent("§7Click to take it out."));
-                        this.tooltip = lines;
-                    } else {
-                        this.tooltip = List.of(new TextComponent("An empty socket"),
-                            new TextComponent("§7Click a core below to put one in (shift-click: the next empty socket)."));
-                    }
-                }
-            }
-            if (sockets > 0) {
-                y += SQUARE + 6;
-            }
-        }
-
-        // Cores you carry or keep in the chest by the binder: only ever into the gold deck.
-        net.minecraft.network.chat.MutableComponent heading = new TextComponent("Cores").withStyle(style -> style.withColor(WHITE))
-            .append(new TextComponent(" into the gold deck: you carry, or in the chest").withStyle(style -> style.withColor(GREY)));
-        y = this.wrapped(pose, font, heading, x, y, columnW - 12, WHITE) + 2;
-        if (this.statCores.isEmpty()) {
-            y = this.wrapped(pose, font, new TextComponent("No stat cores in your inventory or the chest by the binder."), x, y, columnW - 12, GREY) + 2;
-        } else {
-            boolean usable = sockets > 0;
-            int corePerRow = Math.max(1, (columnW - 2 * x + (PITCH_X - SQUARE)) / PITCH_X);
-            for (int i = 0; i < this.statCores.size(); i++) {
-                VaultAdapter.StatCore core = this.statCores.get(i);
-                int sx = x + (i % corePerRow) * PITCH_X;
-                int sy = y + (i / corePerRow) * (SQUARE + 4);
-                boolean in = false;
-                for (ItemStack picked : this.goldCores) {
-                    in |= core.kind().equals(VaultAdapter.coreKind(picked));
-                }
-                boolean hover = inside(mouseX, mouseY, sx, sy, SQUARE, SQUARE);
-                GuiComponent.fill(pose, sx, sy, sx + SQUARE, sy + SQUARE, in ? BinderLayout.GOLD : hover && usable ? 0xFF9A9AA8 : 0xFF55566A);
-                GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xFF2A2B33);
-                this.renderItem(core.core(), sx + 3, sy + 3, 1.0F);
-                if (!usable) {
-                    // Greyed: no gold deck (or it has no sockets) to put it in.
-                    pose.pushPose();
-                    pose.translate(0.0, 0.0, 300.0);
-                    GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xA01A1B22);
-                    pose.popPose();
-                } else {
-                    this.regions.add(new Region(sx, sy, SQUARE, SQUARE, () -> this.clickCore(core, net.minecraft.client.gui.screens.Screen.hasShiftDown())));
-                }
-                if (hover) {
-                    List<Component> lines = new ArrayList<>(this.itemTooltip(core.core()));
-                    lines.add(new TextComponent("§8" + (core.fromChest() ? "In the chest by the binder." : "In your inventory.")));
-                    if (VaultAdapter.coreRollsSlots(core.core())) {
-                        lines.add(new TextComponent("§6Picks its slots at random when socketed: a real deck may differ."));
-                    }
-                    lines.add(new TextComponent(!usable ? (base < 0 ? "§7Pick a deck type above first." : "§7The gold deck has no sockets.")
-                        : in ? "§7In the gold deck. Click its socket to take it out." : "§7Click: into the first socket. Shift-click: the next empty one."));
-                    this.tooltip = lines;
-                }
-            }
-            y += ((this.statCores.size() + corePerRow - 1) / corePerRow) * (SQUARE + 4);
-            // At three-quarter size, wrapped to the column.
-            for (net.minecraft.util.FormattedCharSequence hint : font.split(new TextComponent("Click: first socket. Shift-click: next empty one."),
-                (int) ((columnW - 12) / 0.75F))) {
-                pose.pushPose();
-                pose.translate(x, y + 1, 0.0);
-                pose.scale(0.75F, 0.75F, 1.0F);
-                font.draw(pose, hint, 0, 0, GREY);
-                pose.popPose();
-                y += 8;
-            }
-            y += 2;
-        }
 
         this.drawJeiRow(pose, font, screen, mouseX, mouseY);
         this.drawYourDecks(pose, font, screen, mouseX, mouseY);
@@ -2272,6 +2183,158 @@ final class BestPanel {
     }
 
     /** Text at three-quarter size, centred on cx. */
+    /**
+     * The Best column under its tabs: the deck types, the gold deck and its
+     * sockets, the cores. Drawn from y down (scrolled: see render); returns
+     * the y under the last thing drawn.
+     */
+    private int drawColumn(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int x, int y, int columnW, int mouseX, int mouseY) {
+        // The column narrows with the window: lines wrap rather than run into the boxes beside it.
+        y = this.wrapped(pose, font, new TextComponent("Deck types you have unlocked"), x, y, columnW - 12, WHITE);
+        SearchQueue queue = this.queue;
+        if (queue == null) {
+            font.draw(pose, font.plainSubstrByWidth(this.message == null ? "Reading the decks..." : this.message, columnW - 12), x, y, GREY);
+            return y + 10;
+        }
+        SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
+        String against = activeDeck == null ? "no deck (none in the slot or equipped)" : this.activeDescription();
+        y = this.wrapped(pose, font, new TextComponent("Gain = best layout vs " + against + "."), x, y, columnW - 12, GREY) + 3;
+
+        Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
+        String activeType = activeDeck == null ? "" : activeDeck.choice.type();
+        int selected = this.selectedIndex();
+        int base = this.baseIndex();
+
+        // The deck types, in rows by the most sockets each can have; a row only when some type has that many.
+        java.util.TreeMap<Integer, List<Integer>> rows = new java.util.TreeMap<>();
+        for (int index : this.squares) {
+            rows.computeIfAbsent(Math.max(0, queue.deck(index).choice.sockets()), k -> new ArrayList<>()).add(index);
+        }
+        int labelW = 34;
+        int perRow = Math.max(1, (columnW - 2 * x - labelW + (PITCH_X - SQUARE)) / PITCH_X);
+        boolean coreLines = !this.statCores.isEmpty();
+        int pitchY = coreLines ? PITCH_Y_CORES : PITCH_Y;
+        for (Map.Entry<Integer, List<Integer>> row : rows.entrySet()) {
+            font.draw(pose, row.getKey() + " core", x, y + 7, GREY);
+            List<Integer> types = row.getValue();
+            for (int i = 0; i < types.size(); i++) {
+                int index = types.get(i);
+                SearchQueue.Deck deck = queue.deck(index);
+                boolean yours = deck.choice.type().equals(activeType) && !activeType.isEmpty();
+                int sx = x + labelW + (i % perRow) * PITCH_X;
+                int sy = y + (i / perRow) * pitchY;
+                this.drawSquare(pose, font, sx, sy, index, deck.choice.icon(), yours, activeScore, activeDeck, base, mouseX, mouseY);
+                if (coreLines && row.getKey() > 0) {
+                    this.drawCoreLine(pose, font, sx, sy + SQUARE + 10, index, activeScore, mouseX, mouseY);
+                }
+            }
+            y += ((types.size() + perRow - 1) / perRow) * pitchY;
+        }
+        y += 2;
+
+        // The legend: gold, and the dot.
+        net.minecraft.network.chat.MutableComponent legend = new TextComponent("Gold").withStyle(style -> style.withColor(GOLD))
+            .append(new TextComponent(": in the preview.  ").withStyle(style -> style.withColor(GREY)))
+            .append(new TextComponent("Dot").withStyle(style -> style.withColor(this.activeColour() & 0xFFFFFF)))
+            .append(new TextComponent(": your deck's type.").withStyle(style -> style.withColor(GREY)));
+        y = this.wrapped(pose, font, legend, x, y, columnW - 12, GREY) + 6;
+
+        // The gold deck's sockets: the cores picked for it. Click one to take it out.
+        int sockets = this.goldSockets();
+        if (base < 0) {
+            y = this.wrapped(pose, font, new TextComponent("Gold deck: pick a deck type above."), x, y, columnW - 12, GREY) + 4;
+        } else {
+            VaultAdapter.DeckChoice choice = queue.deck(base).choice;
+            int fewest = Math.max(0, choice.socketsMin());
+            String count = sockets == 0 ? "no sockets" : fewest < sockets ? fewest + "-" + sockets + " sockets" : sockets + (sockets == 1 ? " socket" : " sockets");
+            net.minecraft.network.chat.MutableComponent line = new TextComponent("Gold deck: " + typeName(choice)).withStyle(style -> style.withColor(GOLD))
+                .append(new TextComponent("  " + count).withStyle(style -> style.withColor(GREY)));
+            y = this.wrapped(pose, font, line, x, y, columnW - 12, GOLD) + 2;
+            for (int i = 0; i < sockets; i++) {
+                int sx = x + i * PITCH_X;
+                boolean filled = i < this.goldCores.size();
+                boolean hover = inside(mouseX, mouseY, sx, y, SQUARE, SQUARE);
+                GuiComponent.fill(pose, sx, y, sx + SQUARE, y + SQUARE, filled ? BinderLayout.GOLD : hover ? 0xFF9A9AA8 : 0xFF55566A);
+                GuiComponent.fill(pose, sx + 1, y + 1, sx + SQUARE - 1, y + SQUARE - 1, filled ? 0xFF2A2B33 : 0xFF1C1D23);
+                if (filled) {
+                    this.renderItem(this.goldCores.get(i), sx + 3, y + 3, 1.0F);
+                    final int socket = i;
+                    this.regions.add(new Region(sx, y, SQUARE, SQUARE, () -> this.clickSocket(socket)));
+                }
+                if (hover) {
+                    if (filled) {
+                        List<Component> lines = new ArrayList<>(this.itemTooltip(this.goldCores.get(i)));
+                        lines.add(new TextComponent("§7Click to take it out."));
+                        this.tooltip = lines;
+                    } else {
+                        this.tooltip = List.of(new TextComponent("An empty socket"),
+                            new TextComponent("§7Click a core below to put one in (shift-click: the next empty socket)."));
+                    }
+                }
+            }
+            if (sockets > 0) {
+                y += SQUARE + 6;
+            }
+        }
+
+        // Cores you carry or keep in the chest by the binder: only ever into the gold deck.
+        net.minecraft.network.chat.MutableComponent heading = new TextComponent("Cores").withStyle(style -> style.withColor(WHITE))
+            .append(new TextComponent(" into the gold deck: you carry, or in the chest").withStyle(style -> style.withColor(GREY)));
+        y = this.wrapped(pose, font, heading, x, y, columnW - 12, WHITE) + 2;
+        if (this.statCores.isEmpty()) {
+            y = this.wrapped(pose, font, new TextComponent("No stat cores in your inventory or the chest by the binder."), x, y, columnW - 12, GREY) + 2;
+        } else {
+            boolean usable = sockets > 0;
+            int corePerRow = Math.max(1, (columnW - 2 * x + (PITCH_X - SQUARE)) / PITCH_X);
+            for (int i = 0; i < this.statCores.size(); i++) {
+                VaultAdapter.StatCore core = this.statCores.get(i);
+                int sx = x + (i % corePerRow) * PITCH_X;
+                int sy = y + (i / corePerRow) * (SQUARE + 4);
+                boolean in = false;
+                for (ItemStack picked : this.goldCores) {
+                    in |= core.kind().equals(VaultAdapter.coreKind(picked));
+                }
+                boolean hover = inside(mouseX, mouseY, sx, sy, SQUARE, SQUARE);
+                GuiComponent.fill(pose, sx, sy, sx + SQUARE, sy + SQUARE, in ? BinderLayout.GOLD : hover && usable ? 0xFF9A9AA8 : 0xFF55566A);
+                GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xFF2A2B33);
+                this.renderItem(core.core(), sx + 3, sy + 3, 1.0F);
+                if (!usable) {
+                    // Greyed: no gold deck (or it has no sockets) to put it in.
+                    pose.pushPose();
+                    pose.translate(0.0, 0.0, 300.0);
+                    GuiComponent.fill(pose, sx + 1, sy + 1, sx + SQUARE - 1, sy + SQUARE - 1, 0xA01A1B22);
+                    pose.popPose();
+                } else {
+                    this.regions.add(new Region(sx, sy, SQUARE, SQUARE, () -> this.clickCore(core, net.minecraft.client.gui.screens.Screen.hasShiftDown())));
+                }
+                if (hover) {
+                    List<Component> lines = new ArrayList<>(this.itemTooltip(core.core()));
+                    lines.add(new TextComponent("§8" + (core.fromChest() ? "In the chest by the binder." : "In your inventory.")));
+                    if (VaultAdapter.coreRollsSlots(core.core())) {
+                        lines.add(new TextComponent("§6Picks its slots at random when socketed: a real deck may differ."));
+                    }
+                    lines.add(new TextComponent(!usable ? (base < 0 ? "§7Pick a deck type above first." : "§7The gold deck has no sockets.")
+                        : in ? "§7In the gold deck. Click its socket to take it out." : "§7Click: into the first socket. Shift-click: the next empty one."));
+                    this.tooltip = lines;
+                }
+            }
+            y += ((this.statCores.size() + corePerRow - 1) / corePerRow) * (SQUARE + 4);
+            // At three-quarter size, wrapped to the column.
+            for (net.minecraft.util.FormattedCharSequence hint : font.split(new TextComponent("Click: first socket. Shift-click: next empty one."),
+                (int) ((columnW - 12) / 0.75F))) {
+                pose.pushPose();
+                pose.translate(x, y + 1, 0.0);
+                pose.scale(0.75F, 0.75F, 1.0F);
+                font.draw(pose, hint, 0, 0, GREY);
+                pose.popPose();
+                y += 8;
+            }
+            y += 2;
+        }
+
+        return y;
+    }
+
     /** Text wrapped to maxW, a line every 10 pixels from y; returns the y under the last line. */
     private int wrapped(PoseStack pose, Font font, Component text, int x, int y, int maxW, int colour) {
         for (net.minecraft.util.FormattedCharSequence line : font.split(text, Math.max(20, maxW))) {
