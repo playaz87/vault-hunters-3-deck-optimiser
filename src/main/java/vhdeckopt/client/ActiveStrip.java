@@ -635,7 +635,7 @@ final class ActiveStrip {
     }
 
     private boolean serverHasMod() {
-        return this.mc.getConnection() != null && Network.CHANNEL.isRemotePresent(this.mc.getConnection().getConnection());
+        return ClientHooks.serverProblem() == null;
     }
 
     // ---- Where the panes go ----
@@ -723,6 +723,10 @@ final class ActiveStrip {
         String hunts = this.owner.coreHuntStatus();
         if (hunts != null) {
             lines.add(new TextComponent("§7" + hunts));
+        }
+        String server = ClientHooks.serverProblem();
+        if (server != null && !server.startsWith("Checking")) {
+            lines.add(new TextComponent("§6" + server));
         }
         if (this.notice != null) {
             lines.add(new TextComponent((this.noticeGood ? "§a" : "§c") + this.notice));
@@ -1116,7 +1120,7 @@ final class ActiveStrip {
         } else if (box.problem.borrowedNeeded(target.layout()) > 0) {
             why = "This layout uses cards from your other decks: move them into the binder first.";
         } else if (!this.serverHasMod()) {
-            why = "The server does not have this mod: move the cards by hand.";
+            why = ClientHooks.serverProblem();
         } else if (this.applying) {
             why = "Moving the cards...";
         }

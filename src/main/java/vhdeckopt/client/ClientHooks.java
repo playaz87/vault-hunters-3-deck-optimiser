@@ -88,6 +88,52 @@ public final class ClientHooks {
         CACHE.onStale(ClientHooks::requestBinder);
     }
 
+    /** The server's PROTOCOL as it answered our hello, and the connection it answered on (a new server: ask again). */
+    private static Integer serverProtocol;
+    private static Object serverProtocolFor;
+
+    /** The server answered our hello. */
+    public static void serverProtocol(int protocol) {
+        Minecraft mc = Minecraft.getInstance();
+        serverProtocol = protocol;
+        serverProtocolFor = mc.getConnection() == null ? null : mc.getConnection().getConnection();
+    }
+
+    /** Says hello to the server (when a binder opens), if its copy of the mod can answer. */
+    static void sayHello() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.getConnection() != null && Network.HELLO.isRemotePresent(mc.getConnection().getConnection())) {
+            Network.HELLO.sendToServer(new Network.Hello(Network.PROTOCOL));
+        }
+    }
+
+    /**
+     * Why Apply cannot work with this server, or null when it can: no mod on
+     * the server, an older one (from before the version check), a different
+     * version, or its answer not in yet. Nobody is refused a connection over it.
+     */
+    static String serverProblem() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.getConnection() == null) {
+            return "Not connected.";
+        }
+        Object connection = mc.getConnection().getConnection();
+        if (!Network.CHANNEL.isRemotePresent(mc.getConnection().getConnection())) {
+            return "The server does not have this mod: move the cards by hand, or add it to the server.";
+        }
+        if (!Network.HELLO.isRemotePresent(mc.getConnection().getConnection())) {
+            return "The server has an older version of this mod: put the same jar on the server as yours.";
+        }
+        if (serverProtocol == null || serverProtocolFor != connection) {
+            return "Checking the server's version of this mod...";
+        }
+        if (serverProtocol != Network.PROTOCOL) {
+            return "The server has a different version of this mod (server " + serverProtocol + ", yours " + Network.PROTOCOL
+                + "): put the same jar on both.";
+        }
+        return null;
+    }
+
     /** Whether the server has a copy of the mod that can send the binder's cards. */
     static boolean serverSendsBinder() {
         Minecraft mc = Minecraft.getInstance();
@@ -190,6 +236,7 @@ public final class ClientHooks {
                 return;
             }
             BinderLayout.place(screen);
+            sayHello();
             if (BinderLayout.isPlaced(screen) && !BEST.isFor(screen.getMenu())) {
                 BEST.open(screen.getMenu());
             }

@@ -212,7 +212,7 @@ final class OptimizerOverlay {
     }
 
     private boolean serverHasMod() {
-        return this.mc.getConnection() != null && Network.CHANNEL.isRemotePresent(this.mc.getConnection().getConnection());
+        return ClientHooks.serverProblem() == null;
     }
 
     private void apply(View view) {
@@ -582,8 +582,7 @@ final class OptimizerOverlay {
                         new TextComponent("§7Apply cannot take cards out of another deck. Move them"),
                         new TextComponent("§7into the binder first, then press Best again."))
                     : !this.serverHasMod()
-                    ? List.of(new TextComponent("The server does not have this mod installed."),
-                        new TextComponent("§7Move the cards by hand, or add the mod to the server."))
+                    ? List.of(new TextComponent(String.valueOf(ClientHooks.serverProblem())))
                     : List.of(new TextComponent("Have the server move the cards into layout #" + this.selected),
                         new TextComponent("§7Cards come from the deck, the binder and your inventory."),
                         new TextComponent("§7Cards leaving the deck go into the binder."),
