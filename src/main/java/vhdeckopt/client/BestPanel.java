@@ -163,6 +163,43 @@ final class BestPanel {
 
     /** By the deck type's queue index. */
     private final Map<Integer, CoreHunt> hunts = new java.util.LinkedHashMap<>();
+
+    /** A plan of cores for your Active deck, as a deck in the search; key is its cache key (see activeCache). */
+    private record PlanDeck(List<ItemStack> cores, int index, String key) {
+    }
+
+    /**
+     * The hunt for what to socket into your Active deck, by Vault's rules (see
+     * VaultAdapter.corePlans): every plan scored on the deck's best layout, the
+     * top QUICK_MIXES searched quickly, the best FULL_MIXES of those in full;
+     * the same steps as CoreHunt.
+     */
+    private static final class PlanHunt {
+        final List<List<ItemStack>> plans;
+        final double[] scores;
+        int cursor;
+        int[] layout;
+        VaultAdapter.Evaluator evaluator;
+        final List<PlanDeck> searched = new ArrayList<>();
+        boolean fullPicked;
+
+        PlanHunt(List<List<ItemStack>> plans) {
+            this.plans = plans;
+            this.scores = new double[plans.size()];
+        }
+
+        boolean sorted() {
+            return this.cursor >= this.plans.size();
+        }
+    }
+
+    private PlanHunt planHunt;
+    /** Your Active deck's sockets: {free, used, all}. */
+    private int[] activeSockets = {0, 0, 0};
+
+    /** A plan for the Active box: its deck, cores, total gain, the part a re-layout alone gives, and whether still rough. */
+    record PlanView(int index, List<ItemStack> cores, double gain, double layoutAlone, boolean rough) {
+    }
     /** For the status: mixes scored, and how long that took. */
     private int mixesScored;
     private long mixesNanos;
@@ -306,6 +343,7 @@ final class BestPanel {
         if (this.queue != null) {
             // Read the decks a few at a time, so the binder never freezes.
             this.queue.captureSome(this.weights, 8_000_000L);
+            this.huntPlans();
             this.huntCores();
         }
     }
@@ -348,6 +386,170 @@ final class BestPanel {
                 this.pickFull(hunt);
             }
         }
+    }
+
+    /** Each tick: moves your Active deck's plan hunt on (see PlanHunt), within SORT_BUDGET. */
+    private void huntPlans() {
+        if (this.active < 0 || this.statCores.isEmpty()) {
+            return;
+        }
+        SearchQueue.Deck deck = this.queue.deck(this.active);
+        if (deck.full == null || deck.scoring == null) {
+            return;
+        }
+        PlanHunt hunt = this.planHunt;
+        if (hunt == null) {
+            List<Annealer.Result> best = deck.best();
+            if (best == null || best.isEmpty()) {
+                return;
+            }
+            hunt = new PlanHunt(VaultAdapter.corePlans(deck.choice, this.statCores, this.activeSockets));
+            hunt.layout = best.get(0).layout().clone();
+            hunt.evaluator = deck.problem.newEvaluator();
+            this.planHunt = hunt;
+        }
+        if (!hunt.sorted()) {
+            long until = System.nanoTime() + SORT_BUDGET;
+            long start = System.nanoTime();
+            try {
+                while (!hunt.sorted() && System.nanoTime() < until) {
+                    hunt.evaluator.planCores(hunt.plans.get(hunt.cursor), 0L);
+                    hunt.scores[hunt.cursor] = deck.scoring.score(hunt.evaluator.totals(hunt.layout));
+                    hunt.cursor++;
+                    this.mixesScored++;
+                }
+            } catch (RuntimeException e) {
+                hunt.cursor = hunt.plans.size();
+                java.util.Arrays.fill(hunt.scores, Double.NEGATIVE_INFINITY);
+            }
+            this.mixesNanos += System.nanoTime() - start;
+            if (!hunt.sorted()) {
+                return;
+            }
+            hunt.evaluator = null;
+            this.searchPlans(hunt, deck);
+        } else if (!hunt.fullPicked) {
+            List<PlanDeck> ready = new ArrayList<>();
+            for (PlanDeck plan : hunt.searched) {
+                SearchQueue.Deck planDeck = this.queue.deck(plan.index());
+                if (planDeck.captureError != null) {
+                    continue;
+                }
+                if (planDeck.quick == null) {
+                    return;
+                }
+                ready.add(plan);
+            }
+            ready.sort((a, b) -> Double.compare(bestScore(this.queue.deck(b.index())), bestScore(this.queue.deck(a.index()))));
+            for (int i = 0; i < Math.min(FULL_MIXES, ready.size()); i++) {
+                this.queue.wantFull(ready.get(i).index(), this.weights);
+            }
+            hunt.fullPicked = true;
+        }
+    }
+
+    /** The sort's top plans become decks with a quick search (a plan of one core is the trial already there). */
+    private void searchPlans(PlanHunt hunt, SearchQueue.Deck deck) {
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < hunt.plans.size(); i++) {
+            if (hunt.scores[i] > Double.NEGATIVE_INFINITY) {
+                order.add(i);
+            }
+        }
+        order.sort((a, b) -> Double.compare(hunt.scores[b], hunt.scores[a]));
+        String base = activeKey(deck.choice, this.queue.usesOtherDecks());
+        for (int i = 0; i < order.size() && hunt.searched.size() < QUICK_MIXES; i++) {
+            List<ItemStack> cores = hunt.plans.get(order.get(i));
+            int index = -1;
+            if (cores.size() == 1) {
+                for (int trial : this.coreSquares) {
+                    if (ItemStack.matches(this.coreTrials.get(trial).core(), cores.get(0))) {
+                        index = trial;
+                    }
+                }
+            }
+            String key = "";
+            if (index < 0) {
+                VaultAdapter.DeckChoice choice = VaultAdapter.corePlan(deck.choice, cores);
+                if (choice == null) {
+                    continue;
+                }
+                key = base + "|plan|" + choice.label();
+                index = this.queue.addBackground(choice);
+                SearchQueue.Deck kept = this.activeCache.get(key);
+                if (kept != null) {
+                    this.queue.adopt(index, kept);
+                }
+            }
+            hunt.searched.add(new PlanDeck(cores, index, key));
+        }
+    }
+
+    /** Your Active deck's sockets: {free, used, all}. */
+    int[] activeSockets() {
+        return this.activeSockets;
+    }
+
+    /**
+     * Whether the Active box shows plans (else only each core alone): two or
+     * more free sockets, or a plan of more than one core (an upgrade and an add).
+     */
+    boolean showPlans() {
+        if (this.activeSockets[0] >= 2) {
+            return true;
+        }
+        PlanHunt hunt = this.planHunt;
+        if (hunt != null) {
+            for (List<ItemStack> plan : hunt.plans) {
+                if (plan.size() > 1) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** What the plan hunt is doing, for the Active box while there is nothing to show; null once there are plans. */
+    String planStatus() {
+        PlanHunt hunt = this.planHunt;
+        if (this.statCores.isEmpty()) {
+            return "No stat cores with you or in the chest.";
+        }
+        if (hunt == null) {
+            return "Waiting for your deck's own search...";
+        }
+        if (hunt.plans.isEmpty()) {
+            return "Nothing it can take: no free socket, and no better core.";
+        }
+        if (!hunt.sorted()) {
+            return "Trying " + hunt.plans.size() + " plans...";
+        }
+        return this.activePlans().isEmpty() ? "Searching the best plans..." : null;
+    }
+
+    /** The best plans found so far, at most three, best first. */
+    List<PlanView> activePlans() {
+        PlanHunt hunt = this.planHunt;
+        if (hunt == null || this.queue == null || this.active < 0) {
+            return List.of();
+        }
+        SearchQueue.Deck activeDeck = this.queue.deck(this.active);
+        if (!activeDeck.captured()) {
+            return List.of();
+        }
+        double now = activeDeck.currentScore;
+        double layoutAlone = Math.max(0.0, bestScore(activeDeck) - now);
+        List<PlanView> out = new ArrayList<>();
+        for (PlanDeck plan : hunt.searched) {
+            SearchQueue.Deck deck = this.queue.deck(plan.index());
+            double score = bestScore(deck);
+            if (score > Double.NEGATIVE_INFINITY) {
+                boolean rough = deck.full == null;
+                out.add(new PlanView(plan.index(), plan.cores(), score - now, layoutAlone, rough));
+            }
+        }
+        out.sort((a, b) -> Double.compare(b.gain(), a.gain()));
+        return out.size() > 3 ? out.subList(0, 3) : out;
     }
 
     /** Every mix of n cores (by position), from 1 to most of them. */
@@ -622,6 +824,14 @@ final class BestPanel {
                 this.activeCache.put(key + "|core|" + trial.choice.label(), trial);
             }
         }
+        if (this.planHunt != null) {
+            for (PlanDeck plan : this.planHunt.searched) {
+                SearchQueue.Deck planDeck = previous.deck(plan.index());
+                if (!plan.key().isEmpty() && planDeck.quick != null && (planDeck.full != null || planDeck.quickOnly)) {
+                    this.activeCache.put(plan.key(), planDeck);
+                }
+            }
+        }
     }
 
     /** Reads the decks and starts searching them. */
@@ -777,6 +987,11 @@ final class BestPanel {
             if (sameCores(oldCores, this.statCores)) {
                 this.carryHunts(previous, oldHunts);
             }
+        }
+        this.planHunt = null;
+        this.activeSockets = new int[]{0, 0, 0};
+        if (this.active >= 0) {
+            VaultAdapter.corePlans(this.queue.deck(this.active).choice, this.statCores, this.activeSockets);
         }
         if (this.active >= 0) {
             // A deck that was Active before, unchanged and in the same place: its search is already done.
@@ -1067,7 +1282,7 @@ final class BestPanel {
 
     /** Searches every deck again with the current weights and caps. */
     void rerun() {
-        if (this.queue != null && !this.hunts.isEmpty()) {
+        if (this.queue != null && (!this.hunts.isEmpty() || this.planHunt != null)) {
             // The core mixes were sorted with the old weights: start over.
             this.start();
         } else if (this.queue != null) {
@@ -1793,12 +2008,12 @@ final class BestPanel {
      */
     private void drawLayoutPreview(PoseStack pose, Font font, AbstractContainerScreen<?> screen, ActiveStrip.LayoutPreview preview,
                                    int mouseX, int mouseY) {
-        this.scrollFor("layout:" + preview.number());
-        this.drawMarker(pose, screen, preview.icon(), this.activeColour(), "Previewing layout #" + preview.number() + " of your deck",
+        this.scrollFor("layout:" + preview.name());
+        this.drawMarker(pose, screen, preview.icon(), this.activeColour(), "Previewing " + preview.name() + " of your deck",
             this.strip::clearPreview, mouseX, mouseY);
         String gainText = (preview.gain() >= 0 ? "+" : "") + OptimizerOverlay.number(preview.gain())
             + " (" + preview.moves() + (preview.moves() == 1 ? " move)" : " moves)");
-        this.drawNameLine(pose, font, screen, preview.icon(), "Layout #" + preview.number(), this.activeColour() & 0xFFFFFF, gainText,
+        this.drawNameLine(pose, font, screen, preview.icon(), preview.name(), this.activeColour() & 0xFFFFFF, gainText,
             preview.gain() > Shortlist.EPSILON ? GREEN : GREY, this.activeColour());
         boolean[] changed = new boolean[preview.layout().length];
         for (int slot = 0; slot < changed.length; slot++) {

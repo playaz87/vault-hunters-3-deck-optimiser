@@ -81,7 +81,7 @@ final class ActiveStrip {
 
     /** What the preview shows for a picked layout of your Active deck. */
     record LayoutPreview(VaultAdapter.DeckProblem problem, int[] layout, int[] current, List<Component> text, ItemStack icon,
-                         int number, double gain, int moves) {
+                         int number, double gain, int moves, String name) {
     }
 
     /**
@@ -344,6 +344,11 @@ final class ActiveStrip {
     private boolean noticeGood;
 
     private List<Component> tooltip;
+    /** The plan of cores picked in the Active box (its queue index), shown in the preview spot; -1 for none. */
+    private int selectedPlan = -1;
+    private int planTextFor = -1;
+    private int planTextVersion = -1;
+    private List<Component> planText = List.of();
     /** Where the tooltip's right edge goes (left of the button it is about), or null to follow the mouse. */
     private Integer tooltipRight;
 
@@ -355,6 +360,7 @@ final class ActiveStrip {
     void reset() {
         this.active.reset();
         this.preview.reset();
+        this.selectedPlan = -1;
         this.applyArmed = false;
         this.editKey = null;
     }
@@ -384,20 +390,49 @@ final class ActiveStrip {
     /** Picked in Active layouts: the layout for the preview spot, or null when none is picked there. */
     LayoutPreview preview() {
         Box box = this.active;
+        SearchQueue queue = this.owner.queue();
+        if (this.selectedPlan >= 0 && queue != null && this.selectedPlan < queue.decks().size()) {
+            // A plan of cores: your deck with them socketed, in its best layout.
+            SearchQueue.Deck deck = queue.deck(this.selectedPlan);
+            List<Annealer.Result> best = deck.best();
+            if (!deck.captured() || best == null || best.isEmpty()) {
+                return null;
+            }
+            int[] layout = best.get(0).layout();
+            if (this.planTextFor != this.selectedPlan || this.planTextVersion != deck.version) {
+                this.planTextFor = this.selectedPlan;
+                this.planTextVersion = deck.version;
+                try {
+                    this.planText = deck.viewEvaluator.deckText(layout);
+                } catch (RuntimeException e) {
+                    this.planText = List.of(new TextComponent("Could not build the deck's text: " + e));
+                }
+            }
+            double gain = 0.0;
+            for (BestPanel.PlanView plan : this.owner.activePlans()) {
+                if (plan.index() == this.selectedPlan) {
+                    gain = plan.gain();
+                }
+            }
+            ItemStack icon = this.owner.activeIndex() < 0 ? ItemStack.EMPTY : queue.deck(this.owner.activeIndex()).choice.icon();
+            return new LayoutPreview(deck.problem, layout, deck.problem.current(), this.planText, icon, 0, gain,
+                changes(layout, deck.problem.current()), "+ " + deck.choice.core());
+        }
         if (box.selected <= 0 || box.selected >= box.views.size() || box.problem == null) {
             return null;
         }
         View view = box.views.get(box.selected);
         box.refreshText(view);
         double gain = box.scoring.score(view.totals()) - box.nowScore();
-        SearchQueue queue = this.owner.queue();
         ItemStack icon = queue == null || this.owner.activeIndex() < 0 ? ItemStack.EMPTY : queue.deck(this.owner.activeIndex()).choice.icon();
-        return new LayoutPreview(box.problem, view.layout(), box.problem.current(), box.text, icon, box.selected, gain, view.changes());
+        return new LayoutPreview(box.problem, view.layout(), box.problem.current(), box.text, icon, box.selected, gain, view.changes(),
+            "Layout #" + box.selected);
     }
 
-    /** Hides the Active layout in the preview spot (a deck type was picked, or the marker clicked). */
+    /** Hides the Active layout or plan in the preview spot (a deck type was picked, or the marker clicked). */
     void clearPreview() {
         this.active.selected = 0;
+        this.selectedPlan = -1;
     }
 
     /** The Preview box's picked layout, or null (no gold deck, or nothing found yet). */
@@ -416,6 +451,7 @@ final class ActiveStrip {
     private void pickActive(int index) {
         Box box = this.active;
         box.selected = index == 0 || index == box.selected ? 0 : index;
+        this.selectedPlan = -1;
     }
 
     private void pickPreview(int index) {
@@ -423,7 +459,13 @@ final class ActiveStrip {
             this.preview.selected = index;
             // The preview spot goes back to the gold deck.
             this.active.selected = 0;
+            this.selectedPlan = -1;
         }
+    }
+
+    private void pickPlan(int index) {
+        this.selectedPlan = index == this.selectedPlan ? -1 : index;
+        this.active.selected = 0;
     }
 
     private static View view(VaultAdapter.Evaluator evaluator, VaultAdapter.DeckProblem problem, int[] layout) {
@@ -923,21 +965,77 @@ final class ActiveStrip {
     }
 
     /**
-     * Your Active deck's own cores, by Vault's rules (a free socket, or better
-     * than the matching core it has): each with the gain of your deck with it
-     * socketed, in its best layout. A look only: socket it at an anvil. Two
-     * items of the box's list: the heading, and the cores (or "None").
+     * Your Active deck's own cores, by Vault's rules (a free socket for a new
+     * kind, or a better roll of a kind it has): its sockets; with two or more
+     * free (or an upgrade to go with a new core), the three best plans of what
+     * to socket, each with its gain over your deck as it is (the split on
+     * hover; click to see it in the preview); then each core alone. Items of
+     * the box's list.
      */
     private void drawActiveCores(PoseStack pose, Font font, Scroller list, int x, int w, int colour, int mouseX, int mouseY) {
+        int[] sockets = this.owner.activeSockets();
         int ly = list.place(10);
         if (ly != Scroller.NONE) {
-            this.small(pose, font, "Cores it can take (Vault's rules)", x, ly + 2, colour & 0xFFFFFF, w);
+            this.small(pose, font, "Cores (Vault's rules): " + sockets[1] + " of " + sockets[2] + " sockets used, " + sockets[0] + " free",
+                x, ly + 2, colour & 0xFFFFFF, w);
+        }
+        if (this.owner.showPlans()) {
+            List<BestPanel.PlanView> plans = this.owner.activePlans();
+            String status = this.owner.planStatus();
+            if (plans.isEmpty() && status != null) {
+                int sy = list.place(ROW);
+                if (sy != Scroller.NONE) {
+                    this.small(pose, font, status, x, sy + 2, GREY, w);
+                }
+            }
+            for (BestPanel.PlanView plan : plans) {
+                int py = list.place(ROW);
+                if (py == Scroller.NONE) {
+                    continue;
+                }
+                StringBuilder names = new StringBuilder();
+                for (ItemStack core : plan.cores()) {
+                    names.append(names.length() == 0 ? "+ " : " + ").append(core.getHoverName().getString());
+                }
+                boolean hover = inside(mouseX, mouseY, x - 2, py - 1, w + 4, ROW);
+                boolean picked = plan.index() == this.selectedPlan;
+                if (picked || hover) {
+                    GuiComponent.fill(pose, x - 2, py - 2, x + w + 2, py + ROW - 2, picked ? (colour & 0xFFFFFF) | 0x40000000 : 0x20FFFFFF);
+                }
+                String gain = (plan.rough() ? "~" : "") + (plan.gain() >= 0 ? "+" : "") + OptimizerOverlay.number(plan.gain());
+                int gainW = font.width(gain);
+                font.draw(pose, font.plainSubstrByWidth(names.toString(), w - gainW - 4), x, py, WHITE);
+                font.draw(pose, gain, x + w - gainW, py, plan.gain() > 0 ? GREEN : plan.gain() < 0 ? RED : GREY);
+                final int index = plan.index();
+                this.regions.add(new Region(x - 2, py - 1, w + 4, ROW, () -> this.pickPlan(index)));
+                if (hover) {
+                    List<Component> lines = new ArrayList<>();
+                    lines.add(new TextComponent("Socket " + names.substring(2)));
+                    lines.add(new TextComponent("§7Your deck with them, in its best layout: §a" + gain + "§7 over your deck as it is."));
+                    double cores = plan.gain() - plan.layoutAlone();
+                    lines.add(new TextComponent("§7  Your best layout without new cores: §f+" + OptimizerOverlay.number(plan.layoutAlone())));
+                    lines.add(new TextComponent("§7  What the cores add, and the layout they allow: §f" + (cores >= 0 ? "+" : "")
+                        + OptimizerOverlay.number(cores)));
+                    if (plan.rough()) {
+                        lines.add(new TextComponent("§8Rough, from a quick search: it may change."));
+                    }
+                    lines.add(new TextComponent("§7" + (picked ? "Click to hide it from the preview." : "Click to see it in the preview.")
+                        + " Socket them at an anvil, then come back to rearrange."));
+                    this.tooltip = lines;
+                }
+            }
+            int ey = list.place(10);
+            if (ey != Scroller.NONE) {
+                this.small(pose, font, "Each alone", x, ey + 2, GREY, w);
+            }
         }
         List<Integer> trials = this.owner.activeCoreTrials();
         if (trials.isEmpty()) {
-            int ny = list.place(ROW);
-            if (ny != Scroller.NONE) {
-                this.small(pose, font, "None: it needs a free socket, or a better core.", x, ny + 2, GREY, w);
+            if (!this.owner.showPlans()) {
+                int ny = list.place(ROW);
+                if (ny != Scroller.NONE) {
+                    this.small(pose, font, "None: it needs a free socket, or a better core.", x, ny + 2, GREY, w);
+                }
             }
             return;
         }
@@ -955,14 +1053,14 @@ final class ActiveStrip {
             }
             int sx = x + i * pitch;
             boolean hover = inside(mouseX, mouseY, sx, y, s, s);
-            GuiComponent.fill(pose, sx, y, sx + s, y + s, hover ? 0xFF9A9AA8 : 0xFF55566A);
+            boolean picked = index == this.selectedPlan;
+            GuiComponent.fill(pose, sx, y, sx + s, y + s, picked ? colour : hover ? 0xFF9A9AA8 : 0xFF55566A);
             GuiComponent.fill(pose, sx + 1, y + 1, sx + s - 1, y + s - 1, 0xFF2A2B33);
             this.owner.renderItem(trial.core(), sx + 1, y + 1, 1.0F);
             BestPanel.Gain gain = this.owner.trialGain(index);
             float gw = font.width(gain.text()) * 0.75F;
             this.small(pose, font, gain.text(), sx + s / 2.0F - gw / 2.0F, y + s + 2, gain.colour(), pitch + 8);
-            this.regions.add(new Region(sx, y, s, s, () -> {
-            }));
+            this.regions.add(new Region(sx, y, s, s, () -> this.pickPlan(index)));
             if (hover) {
                 List<Component> lines = new ArrayList<>(this.owner.itemTooltip(trial.core()));
                 lines.add(new TextComponent("§8" + (trial.fromChest() ? "In the chest by the binder." : "In your inventory.")));
@@ -970,7 +1068,8 @@ final class ActiveStrip {
                 if (trial.trial().coreRollsSlots()) {
                     lines.add(new TextComponent("§6Picks its slots at random when socketed: yours may differ."));
                 }
-                lines.add(new TextComponent("§7Socket it at an anvil, then come back to rearrange."));
+                lines.add(new TextComponent("§7" + (picked ? "Click to hide it from the preview." : "Click to see it in the preview.")
+                    + " Socket it at an anvil, then come back."));
                 this.tooltip = lines;
             }
         }
