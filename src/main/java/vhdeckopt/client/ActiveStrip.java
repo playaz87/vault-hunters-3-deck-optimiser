@@ -738,6 +738,15 @@ final class ActiveStrip {
         GuiComponent.fill(pose, x + w - 1, top, x + w, bottom, colour);
     }
 
+    /** The plan hunt's progress bar: what it is on, filled as far as it has got (dim while it waits its turn). */
+    private static void bar(PoseStack pose, Font font, int x, int y, int w, BestPanel.HuntProgress progress) {
+        GuiComponent.fill(pose, x, y + 1, x + w, y + 9, 0xFF2B2B33);
+        GuiComponent.fill(pose, x, y + 1, x + (int) (w * Math.max(0.0, Math.min(1.0, progress.done()))), y + 9,
+            progress.running() ? 0xFF3A7F94 : 0xFF34404A);
+        String text = progress.text() + (progress.running() ? " " + (int) (progress.done() * 100) + "%" : "");
+        font.draw(pose, font.plainSubstrByWidth(text, w - 4), x + 3, y + 1, progress.running() ? WHITE : GREY);
+    }
+
     /** A search's progress bar, for a deck whose full search is not done. */
     private static void progress(PoseStack pose, Font font, int x, int y, int w, SearchQueue.Deck deck, boolean rough) {
         double done = deck.fullProgress();
@@ -988,6 +997,15 @@ final class ActiveStrip {
                     this.small(pose, font, status, x, sy + 2, GREY, w);
                 }
             }
+            BestPanel.HuntProgress progress = this.owner.planProgress();
+            if (progress != null && plans.isEmpty()) {
+                // Nothing to show yet: the bar first, so it is clear it is working.
+                int by = list.place(ROW);
+                if (by != Scroller.NONE) {
+                    bar(pose, font, x, by, w, progress);
+                }
+                progress = null;
+            }
             for (BestPanel.PlanView plan : plans) {
                 int py = list.place(ROW);
                 if (py == Scroller.NONE) {
@@ -1022,6 +1040,13 @@ final class ActiveStrip {
                     lines.add(new TextComponent("§7" + (picked ? "Click to hide it from the preview." : "Click to see it in the preview.")
                         + " Socket them at an anvil, then come back to rearrange."));
                     this.tooltip = lines;
+                }
+            }
+            if (progress != null) {
+                // Plans found so far are rough: the bar under them shows the rest coming.
+                int by = list.place(ROW);
+                if (by != Scroller.NONE) {
+                    bar(pose, font, x, by, w, progress);
                 }
             }
             int ey = list.place(10);
