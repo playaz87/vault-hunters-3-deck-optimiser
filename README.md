@@ -62,6 +62,12 @@ where the game puts it and none of the below shows.
 
 ### Best (the new panel, being built)
 
+The binder's screen is laid out for GUI scale 3. At any other GUI scale, if
+the window is big enough, the binder opens at scale 3 and your own scale comes
+back the moment it closes (your setting is never changed). When the window is
+too small for it (under about 2060 x 980 pixels), the Best button beside the
+deck slot is greyed out, and hovering it says how big the window needs to be.
+
 Always on while the binder is open. The **Best** column on the left has a
 square for every deck type you have unlocked, in rows by the most sockets a
 deck of that type can have (**1 core**, **2 core**, ...; a row only when some
@@ -90,7 +96,9 @@ deck. With two or more inventory decks, clicking the Inventory square while
 one of them is Active goes back to the slot's deck, and the next click opens
 the list. The binder's own slot stays for putting decks in and taking them
 out. A picked Curio or inventory deck is drawn over the binder's deck area
-and stats box, replacing that view, and the line under the stats box names
+and stats box, replacing that view (the slot's own deck is switched off
+underneath, on your side only, so none of it shows whatever its shape), and
+the line under the stats box names
 the Active deck in its colour (click it to go back to the slot's deck too). While the mouse is over
 the picked deck the binder underneath shows no tooltips and takes no clicks.
 Gains, layouts, the Now column and layout previews all follow the Active
