@@ -601,6 +601,10 @@ final class ActiveStrip {
             int n = queue.decks().size();
             lines.add(new TextComponent("§7Searched: quick " + queue.quickDoneCount() + "/" + n + ", full " + queue.fullDoneCount() + "/" + n + "."));
         }
+        String hunts = this.owner.coreHuntStatus();
+        if (hunts != null) {
+            lines.add(new TextComponent("§7" + hunts));
+        }
         if (this.notice != null) {
             lines.add(new TextComponent((this.noticeGood ? "§a" : "§c") + this.notice));
         }

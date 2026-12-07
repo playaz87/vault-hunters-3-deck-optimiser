@@ -74,6 +74,14 @@ final class SearchQueue {
         /** Results of this search generation; bumped when results change, so the panel knows to redraw. */
         volatile int version;
 
+        /**
+         * A deck searched in the background (a core mix Best is trying): only
+         * once everything else is done, not counted in the progress, and only
+         * a quick pass until it is picked for a full search (or looked at).
+         */
+        volatile boolean background;
+        volatile boolean quickOnly;
+
         Deck(int index, VaultAdapter.DeckChoice choice) {
             this.index = index;
             this.choice = choice;
@@ -273,6 +281,9 @@ final class SearchQueue {
         this.capture(deck, weights);
         synchronized (this) {
             this.focus = index;
+            // Looked at: no longer a background deck, and it gets its full search.
+            deck.background = false;
+            deck.quickOnly = false;
             if (deck.captured()) {
                 this.addEvaluators(deck, this.fullWorkers());
             }
@@ -294,6 +305,44 @@ final class SearchQueue {
         }
     }
 
+    /** As add, for a deck searched in the background: a quick pass only, after everything else (see wantFull). */
+    int addBackground(VaultAdapter.DeckChoice choice) {
+        synchronized (this) {
+            int index = this.add(choice);
+            Deck deck = this.decks.get(index);
+            deck.background = true;
+            deck.quickOnly = true;
+            return index;
+        }
+    }
+
+    /** A background deck gets its full search too (still after everything else). */
+    void wantFull(int index, Weights weights) {
+        Deck deck = this.decks.get(index);
+        this.capture(deck, weights);
+        synchronized (this) {
+            deck.quickOnly = false;
+            if (deck.captured()) {
+                this.addEvaluators(deck, this.fullWorkers());
+            }
+            this.notifyAll();
+        }
+    }
+
+    /** The number of background decks, those with a quick pass, and those with a full search wanted and done. */
+    int[] backgroundCounts() {
+        int[] n = new int[4];
+        for (Deck deck : this.decks) {
+            if (deck.background) {
+                n[0]++;
+                n[1] += deck.quick != null ? 1 : 0;
+                n[2] += deck.quickOnly ? 0 : 1;
+                n[3] += !deck.quickOnly && deck.full != null ? 1 : 0;
+            }
+        }
+        return n;
+    }
+
     /** The deck on screen, whose full search goes first. */
     int focusIndex() {
         return this.focus;
@@ -306,10 +355,12 @@ final class SearchQueue {
      */
     void adopt(int index, Deck old) {
         Deck deck = this.decks.get(index);
-        if (old.problem == null || old.quick == null || old.full == null || deck.captured()) {
+        if (old.problem == null || old.quick == null || (old.full == null && !old.quickOnly) || deck.captured()) {
             return;
         }
         synchronized (this) {
+            deck.background = old.background;
+            deck.quickOnly = old.quickOnly;
             deck.problem = old.problem;
             deck.viewEvaluator = old.viewEvaluator;
             deck.scoring = old.scoring;
@@ -324,8 +375,8 @@ final class SearchQueue {
             deck.fullAgree = old.fullAgree;
             deck.fullRuns = old.fullRuns;
             deck.quickAssigned = true;
-            deck.fullAssigned = this.restarts;
-            deck.fullDone = this.restarts;
+            deck.fullAssigned = old.full != null ? this.restarts : 0;
+            deck.fullDone = old.full != null ? this.restarts : 0;
             deck.version = old.version + 1;
         }
     }
@@ -425,14 +476,14 @@ final class SearchQueue {
 
     /** Whether this deck gets a full search without being picked. */
     private boolean searchedInFull(Deck deck) {
-        return this.fullForAll || deck.own();
+        return (this.fullForAll || deck.own()) && !deck.quickOnly;
     }
 
     /** Decks that have finished their full search. */
     int fullDoneCount() {
         int n = 0;
         for (Deck deck : this.decks) {
-            if (deck.full != null) {
+            if (deck.full != null && !deck.background) {
                 n++;
             }
         }
@@ -521,7 +572,7 @@ final class SearchQueue {
     int quickDoneCount() {
         int n = 0;
         for (Deck deck : this.decks) {
-            if (deck.quick != null) {
+            if (deck.quick != null && !deck.background) {
                 n++;
             }
         }
@@ -604,13 +655,28 @@ final class SearchQueue {
             return unit;
         }
         for (Deck deck : this.decks) {
-            unit = this.quickUnit(deck);
+            unit = deck.background ? null : this.quickUnit(deck);
             if (unit != null) {
                 return unit;
             }
         }
         for (Deck deck : this.decks) {
-            if (this.searchedInFull(deck)) {
+            if (!deck.background && this.searchedInFull(deck)) {
+                unit = this.fullUnit(deck);
+                if (unit != null) {
+                    return unit;
+                }
+            }
+        }
+        // Then the background decks (core mixes): quick passes, then the full searches picked.
+        for (Deck deck : this.decks) {
+            unit = deck.background ? this.quickUnit(deck) : null;
+            if (unit != null) {
+                return unit;
+            }
+        }
+        for (Deck deck : this.decks) {
+            if (deck.background && !deck.quickOnly) {
                 unit = this.fullUnit(deck);
                 if (unit != null) {
                     return unit;
@@ -748,7 +814,7 @@ final class SearchQueue {
     /** Every deck has its quick result, or could not be read. */
     private boolean everyDeckQuick() {
         for (Deck deck : this.decks) {
-            if (deck.quick == null && deck.captureError == null) {
+            if (deck.quick == null && deck.captureError == null && !deck.background) {
                 return false;
             }
         }

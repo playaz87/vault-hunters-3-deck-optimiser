@@ -1478,6 +1478,21 @@ public final class VaultAdapter {
             }
         }
 
+        /**
+         * Swaps the cores in this evaluator's deck copy (its own cores out,
+         * these in), for scoring one layout with many core mixes. A core that
+         * picks its slots rolls them from the seed. Empty puts none back.
+         */
+        public void setCores(List<ItemStack> cores, long seed) {
+            this.deck.clearModifiers();
+            for (ItemStack core : cores) {
+                DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+                if (modifier != null) {
+                    this.deck.addModifier(modifier, JavaRandom.ofScrambled(seed++));
+                }
+            }
+        }
+
         /** Attribute totals for a layout, indexed like DeckProblem.attributeKeys(). */
         public double[] totals(int[] layout) {
             double[] totals = new double[this.problem.attributeKeys.size()];
