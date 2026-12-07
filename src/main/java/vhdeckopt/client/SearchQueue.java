@@ -343,6 +343,11 @@ final class SearchQueue {
         return n;
     }
 
+    /** Whether your decks' own searches may use cards from your other decks (fixed when the queue was made). */
+    boolean usesOtherDecks() {
+        return this.useOtherDecks;
+    }
+
     /** The deck on screen, whose full search goes first. */
     int focusIndex() {
         return this.focus;

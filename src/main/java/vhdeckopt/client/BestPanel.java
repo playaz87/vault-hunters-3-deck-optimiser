@@ -94,6 +94,15 @@ final class BestPanel {
     /** Your decks by place (see VaultAdapter.yourDecks) when the search started, and as last seen. */
     private List<ItemStack> decksAtStart = List.of();
     private List<ItemStack> decksSeen = List.of();
+    /** The same, as deck signatures: what the decks are, whatever Vault did to their NBT. */
+    private List<String> signaturesAtStart = List.of();
+    private List<String> signaturesSeen = List.of();
+    /**
+     * Finished searches of decks that were Active (and their core trials), kept
+     * while nothing forces a fresh start, so switching back to one is instant.
+     * By signature, place and the other-decks switch (see activeKey).
+     */
+    private final Map<String, SearchQueue.Deck> activeCache = new java.util.HashMap<>();
     /** The pending search must start from scratch (cards or cores changed, or Apply moved cards). */
     private boolean restartFull;
 
@@ -270,8 +279,11 @@ final class BestPanel {
         // everything back as it was calls that off (unless something else needs the search).
         List<ItemStack> now = VaultAdapter.yourDecks(this.menu, this.mc.player);
         if (!sameStacks(now, this.decksSeen)) {
+            // Something changed: compare what the decks are (signatures), not their NBT, which
+            // Vault rewrites when a deck goes into the binder's slot.
             this.decksSeen = copies(now);
-            if (sameStacks(now, this.decksAtStart)) {
+            this.signaturesSeen = signatures(now);
+            if (this.signaturesSeen.equals(this.signaturesAtStart)) {
                 if (!this.restartFull) {
                     this.restartIn = -1;
                 }
@@ -285,7 +297,7 @@ final class BestPanel {
         if (this.restartIn > 0 && !carrying && --this.restartIn == 0) {
             this.restartIn = -1;
             // The same decks, only moved: the deck types keep their results (they use every card you have).
-            boolean keep = !this.restartFull && !this.settingsChanged && sameDecks(this.decksSeen, this.decksAtStart);
+            boolean keep = !this.restartFull && !this.settingsChanged && sameDecks(this.signaturesSeen, this.signaturesAtStart);
             this.restartFull = false;
             this.start(keep ? this.queue : null);
             return;
@@ -564,30 +576,51 @@ final class BestPanel {
         return true;
     }
 
-    /** The same decks, wherever they are now. */
-    private static boolean sameDecks(List<ItemStack> a, List<ItemStack> b) {
-        List<ItemStack> left = new ArrayList<>();
-        for (ItemStack stack : b) {
-            if (!stack.isEmpty()) {
-                left.add(stack);
+    private static List<String> signatures(List<ItemStack> stacks) {
+        List<String> out = new ArrayList<>(stacks.size());
+        for (ItemStack stack : stacks) {
+            out.add(VaultAdapter.deckSignature(stack));
+        }
+        return out;
+    }
+
+    /** The same decks (by signature), wherever they are now. */
+    private static boolean sameDecks(List<String> a, List<String> b) {
+        List<String> left = new ArrayList<>();
+        for (String signature : b) {
+            if (!signature.isEmpty()) {
+                left.add(signature);
             }
         }
-        for (ItemStack stack : a) {
-            if (stack.isEmpty()) {
-                continue;
-            }
-            boolean found = false;
-            for (int i = 0; i < left.size() && !found; i++) {
-                if (ItemStack.matches(stack, left.get(i))) {
-                    left.remove(i);
-                    found = true;
-                }
-            }
-            if (!found) {
+        for (String signature : a) {
+            if (!signature.isEmpty() && !left.remove(signature)) {
                 return false;
             }
         }
         return left.isEmpty();
+    }
+
+    /** The cache key for a deck that was Active: what it is, where it is, and whether it may borrow cards. */
+    private static String activeKey(VaultAdapter.DeckChoice choice, boolean otherDecks) {
+        return VaultAdapter.deckSignature(choice.stack()) + "|" + choice.where() + "|" + otherDecks;
+    }
+
+    /** Keeps the finished searches of the Active deck (and its core trials) of the search being replaced. */
+    private void keepActive(SearchQueue previous) {
+        if (this.active < 0 || this.active >= previous.decks().size()) {
+            return;
+        }
+        SearchQueue.Deck deck = previous.deck(this.active);
+        String key = activeKey(deck.choice, previous.usesOtherDecks());
+        if (deck.quick != null && deck.full != null) {
+            this.activeCache.put(key, deck);
+        }
+        for (int index : this.coreSquares) {
+            SearchQueue.Deck trial = previous.deck(index);
+            if (trial.quick != null && trial.full != null) {
+                this.activeCache.put(key + "|core|" + trial.choice.label(), trial);
+            }
+        }
     }
 
     /** Reads the decks and starts searching them. */
@@ -601,6 +634,12 @@ final class BestPanel {
      * cards are every card you have, whichever deck is Active.
      */
     private void start(SearchQueue previous) {
+        if (previous == null) {
+            // From scratch: what was kept was found with other cards, cores or weights.
+            this.activeCache.clear();
+        } else {
+            this.keepActive(previous);
+        }
         Map<Integer, CoreHunt> oldHunts = new java.util.LinkedHashMap<>(this.hunts);
         List<VaultAdapter.StatCore> oldCores = this.statCores;
         this.hunts.clear();
@@ -612,6 +651,8 @@ final class BestPanel {
         this.strip.reset();
         this.decksAtStart = copies(VaultAdapter.yourDecks(this.menu, this.mc.player));
         this.decksSeen = this.decksAtStart;
+        this.signaturesAtStart = signatures(this.decksAtStart);
+        this.signaturesSeen = this.signaturesAtStart;
         this.active = -1;
         this.decksRead = null;
         this.squares.clear();
@@ -734,6 +775,20 @@ final class BestPanel {
             }
             if (sameCores(oldCores, this.statCores)) {
                 this.carryHunts(previous, oldHunts);
+            }
+        }
+        if (this.active >= 0) {
+            // A deck that was Active before, unchanged and in the same place: its search is already done.
+            String key = activeKey(this.queue.deck(this.active).choice, this.queue.usesOtherDecks());
+            SearchQueue.Deck kept = this.activeCache.get(key);
+            if (kept != null) {
+                this.queue.adopt(this.active, kept);
+            }
+            for (int index : this.coreSquares) {
+                kept = this.activeCache.get(key + "|core|" + this.queue.deck(index).choice.label());
+                if (kept != null) {
+                    this.queue.adopt(index, kept);
+                }
             }
         }
         List<VaultAdapter.DeckChoice> yourDecks = new ArrayList<>();
@@ -983,6 +1038,8 @@ final class BestPanel {
             this.start();
         } else if (this.queue != null) {
             this.settingsChanged = false;
+            // Kept searches were scored with the old weights.
+            this.activeCache.clear();
             this.queue.restart(this.weights);
         }
     }
