@@ -57,6 +57,15 @@ final class BestPanel {
     private static final int SQUARE = 22;
     private static final int PITCH_X = 30;
     private static final int PITCH_Y = 33;
+    /** A row of deck types with a core line under each square (the best cores found). */
+    private static final int PITCH_Y_CORES = 42;
+    /** The core colour: a lighter, punchier green than a gain. */
+    private static final int CORE_GREEN = 0x9DFF6E;
+    /** Best core mixes per deck type: how many get a quick search (from the sort), and then a full one. */
+    private static final int QUICK_MIXES = 5;
+    private static final int FULL_MIXES = 2;
+    /** Scoring mixes runs on the game's thread: at most this much of each tick. */
+    private static final long SORT_BUDGET = 4_000_000L;
     private static final int CELL = 18;
     /** Ticks a new deck must sit in the slot before Best searches again. */
     private static final int SETTLE_TICKS = 10;
@@ -108,6 +117,46 @@ final class BestPanel {
     private List<ItemStack> goldCores = new ArrayList<>();
     /** Gold decks with cores, added to the search as they are picked: key to queue index. */
     private final Map<String, Integer> comboIndex = new java.util.HashMap<>();
+
+    /** A deck type with some of your stat cores, as a deck in the search. */
+    private record Combo(List<ItemStack> cores, int index) {
+    }
+
+    /**
+     * The hunt for one deck type's best cores. 1. Sort: every mix of your stat
+     * cores (up to its sockets, one of each kind) scored on its core-less best
+     * layout; quick, a little each tick. 2. The top QUICK_MIXES get a quick
+     * search each, in the background (a core can want a different layout).
+     * 3. The top FULL_MIXES of those get a full search. The best found is the
+     * bracketed number under the square.
+     */
+    private static final class CoreHunt {
+        final String typeLabel;
+        final List<int[]> mixes;
+        final double[] scores;
+        int cursor;
+        int[] layout;
+        VaultAdapter.Evaluator evaluator;
+        long sortNanos;
+        final List<Combo> searched = new ArrayList<>();
+        boolean fullPicked;
+
+        CoreHunt(String typeLabel, List<int[]> mixes) {
+            this.typeLabel = typeLabel;
+            this.mixes = mixes;
+            this.scores = new double[mixes.size()];
+        }
+
+        boolean sorted() {
+            return this.cursor >= this.mixes.size();
+        }
+    }
+
+    /** By the deck type's queue index. */
+    private final Map<Integer, CoreHunt> hunts = new java.util.LinkedHashMap<>();
+    /** For the status: mixes scored, and how long that took. */
+    private int mixesScored;
+    private long mixesNanos;
     /** What the preview shows: "type:<id>" or "core:<label>" ("" for none); kept across searches. */
     private String selectedKey = "";
     private String message;
@@ -244,7 +293,254 @@ final class BestPanel {
         if (this.queue != null) {
             // Read the decks a few at a time, so the binder never freezes.
             this.queue.captureSome(this.weights, 8_000_000L);
+            this.huntCores();
         }
+    }
+
+    // ---- Best cores for each deck type ----
+
+    /** Each tick: moves the hunts on (see CoreHunt), within SORT_BUDGET. */
+    private void huntCores() {
+        if (this.statCores.isEmpty()) {
+            return;
+        }
+        long until = System.nanoTime() + SORT_BUDGET;
+        for (int index : this.squares) {
+            SearchQueue.Deck deck = this.queue.deck(index);
+            int sockets = Math.max(0, deck.choice.sockets());
+            if (sockets == 0 || deck.full == null || deck.scoring == null) {
+                continue;
+            }
+            CoreHunt hunt = this.hunts.get(index);
+            if (hunt == null) {
+                List<Annealer.Result> best = deck.best();
+                if (best == null || best.isEmpty()) {
+                    continue;
+                }
+                hunt = new CoreHunt(deck.choice.label(), mixes(this.statCores.size(), sockets));
+                hunt.layout = best.get(0).layout().clone();
+                hunt.evaluator = deck.problem.newEvaluator();
+                this.hunts.put(index, hunt);
+            }
+            if (!hunt.sorted()) {
+                if (System.nanoTime() >= until) {
+                    return;
+                }
+                this.sortSome(hunt, deck, until);
+                if (!hunt.sorted()) {
+                    return;
+                }
+                this.searchTop(index, hunt, deck);
+            } else if (!hunt.fullPicked) {
+                this.pickFull(hunt);
+            }
+        }
+    }
+
+    /** Every mix of n cores (by position), from 1 to most of them. */
+    private static List<int[]> mixes(int n, int most) {
+        List<int[]> out = new ArrayList<>();
+        for (int size = 1; size <= Math.min(n, most); size++) {
+            int[] pick = new int[size];
+            for (int i = 0; i < size; i++) {
+                pick[i] = i;
+            }
+            while (true) {
+                out.add(pick.clone());
+                int i = size - 1;
+                while (i >= 0 && pick[i] == n - size + i) {
+                    i--;
+                }
+                if (i < 0) {
+                    break;
+                }
+                pick[i]++;
+                for (int j = i + 1; j < size; j++) {
+                    pick[j] = pick[j - 1] + 1;
+                }
+            }
+        }
+        return out;
+    }
+
+    private List<ItemStack> coresOf(int[] mix) {
+        List<ItemStack> cores = new ArrayList<>(mix.length);
+        for (int i : mix) {
+            cores.add(this.statCores.get(i).core());
+        }
+        return cores;
+    }
+
+    /** 1. Scores mixes on the type's core-less best layout until the time is up. */
+    private void sortSome(CoreHunt hunt, SearchQueue.Deck deck, long until) {
+        long start = System.nanoTime();
+        try {
+            while (!hunt.sorted() && System.nanoTime() < until) {
+                hunt.evaluator.setCores(this.coresOf(hunt.mixes.get(hunt.cursor)), 0L);
+                hunt.scores[hunt.cursor] = deck.scoring.score(hunt.evaluator.totals(hunt.layout));
+                hunt.cursor++;
+                this.mixesScored++;
+            }
+        } catch (RuntimeException e) {
+            // A mix the game's code would not take: none of this type's mixes are tried.
+            hunt.cursor = hunt.mixes.size();
+            java.util.Arrays.fill(hunt.scores, Double.NEGATIVE_INFINITY);
+        }
+        long spent = System.nanoTime() - start;
+        hunt.sortNanos += spent;
+        this.mixesNanos += spent;
+        if (hunt.sorted()) {
+            hunt.evaluator = null;
+        }
+    }
+
+    private String comboKey(int typeIndex, List<ItemStack> cores) {
+        StringBuilder key = new StringBuilder(this.key(typeIndex));
+        for (ItemStack core : cores) {
+            key.append('|').append(core.getTag());
+        }
+        return key.toString();
+    }
+
+    /** 2. The sort's top mixes become decks with a quick search, in the background. */
+    private void searchTop(int typeIndex, CoreHunt hunt, SearchQueue.Deck deck) {
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < hunt.mixes.size(); i++) {
+            if (hunt.scores[i] > Double.NEGATIVE_INFINITY) {
+                order.add(i);
+            }
+        }
+        order.sort((a, b) -> Double.compare(hunt.scores[b], hunt.scores[a]));
+        for (int i = 0; i < Math.min(QUICK_MIXES, order.size()); i++) {
+            List<ItemStack> cores = this.coresOf(hunt.mixes.get(order.get(i)));
+            String key = this.comboKey(typeIndex, cores);
+            Integer index = this.comboIndex.get(key);
+            if (index == null) {
+                index = this.queue.addBackground(VaultAdapter.withCores(deck.choice, cores));
+                this.comboIndex.put(key, index);
+            }
+            hunt.searched.add(new Combo(cores, index));
+        }
+    }
+
+    /** 3. Once their quick searches are in, the best FULL_MIXES get a full search. */
+    private void pickFull(CoreHunt hunt) {
+        List<Combo> ready = new ArrayList<>();
+        for (Combo combo : hunt.searched) {
+            SearchQueue.Deck deck = this.queue.deck(combo.index());
+            if (deck.captureError != null) {
+                continue;
+            }
+            if (deck.quick == null) {
+                return;
+            }
+            ready.add(combo);
+        }
+        ready.sort((a, b) -> Double.compare(bestScore(this.queue.deck(b.index())), bestScore(this.queue.deck(a.index()))));
+        for (int i = 0; i < Math.min(FULL_MIXES, ready.size()); i++) {
+            this.queue.wantFull(ready.get(i).index(), this.weights);
+        }
+        hunt.fullPicked = true;
+    }
+
+    private static double bestScore(SearchQueue.Deck deck) {
+        List<Annealer.Result> results = deck.best();
+        return results == null || results.isEmpty() ? Double.NEGATIVE_INFINITY : results.get(0).score();
+    }
+
+    /** The best mix found so far for a deck type, or null (none searched yet). */
+    private Combo bestCombo(CoreHunt hunt) {
+        Combo best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (Combo combo : hunt.searched) {
+            double score = bestScore(this.queue.deck(combo.index()));
+            if (score > bestScore) {
+                bestScore = score;
+                best = combo;
+            }
+        }
+        return best;
+    }
+
+    /** Whether the hunt has more to do: the sort, quick searches, or full ones. */
+    private boolean huntRough(CoreHunt hunt) {
+        if (!hunt.fullPicked) {
+            return true;
+        }
+        for (Combo combo : hunt.searched) {
+            SearchQueue.Deck deck = this.queue.deck(combo.index());
+            if (!deck.quickOnly && deck.full == null && deck.captureError == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** For the status: how the hunts are getting on, or null when there are none. */
+    String coreHuntStatus() {
+        if (this.queue == null || this.hunts.isEmpty()) {
+            return null;
+        }
+        int[] n = this.queue.backgroundCounts();
+        return "Core mixes: " + this.mixesScored + " scored in " + (this.mixesNanos / 1_000_000L) + " ms; quick "
+            + n[1] + "/" + n[0] + ", full " + n[3] + "/" + n[2] + ".";
+    }
+
+    private static boolean sameCores(List<VaultAdapter.StatCore> a, List<VaultAdapter.StatCore> b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (!ItemStack.matches(a.get(i).core(), b.get(i).core())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Only your Active deck changed: the hunts' mixes keep their results (their
+     * cards are every card you have, whichever deck is Active).
+     */
+    private void carryHunts(SearchQueue previous, Map<Integer, CoreHunt> oldHunts) {
+        for (CoreHunt old : oldHunts.values()) {
+            if (!old.sorted() || old.searched.isEmpty()) {
+                continue;
+            }
+            int typeIndex = -1;
+            for (int index : this.squares) {
+                if (this.queue.deck(index).choice.label().equals(old.typeLabel)) {
+                    typeIndex = index;
+                }
+            }
+            if (typeIndex < 0) {
+                continue;
+            }
+            CoreHunt hunt = new CoreHunt(old.typeLabel, old.mixes);
+            System.arraycopy(old.scores, 0, hunt.scores, 0, old.scores.length);
+            hunt.cursor = old.cursor;
+            hunt.sortNanos = old.sortNanos;
+            hunt.fullPicked = old.fullPicked;
+            for (Combo combo : old.searched) {
+                SearchQueue.Deck oldDeck = previous.deck(combo.index());
+                int index = this.queue.addBackground(oldDeck.choice);
+                this.queue.adopt(index, oldDeck);
+                if (!oldDeck.quickOnly) {
+                    this.queue.wantFull(index, this.weights);
+                }
+                this.comboIndex.put(this.comboKey(typeIndex, combo.cores()), index);
+                hunt.searched.add(new Combo(combo.cores(), index));
+            }
+            this.hunts.put(typeIndex, hunt);
+        }
+    }
+
+    /** The bracketed number clicked: that type with those cores into the gold deck. */
+    private void loadCombo(int typeIndex, Combo combo) {
+        OptimizerOverlay.click();
+        this.selectedKey = this.key(typeIndex);
+        this.goldCores = new ArrayList<>(combo.cores());
+        this.strip.clearPreview();
     }
 
     private static List<ItemStack> copies(List<ItemStack> stacks) {
@@ -305,6 +601,9 @@ final class BestPanel {
      * cards are every card you have, whichever deck is Active.
      */
     private void start(SearchQueue previous) {
+        Map<Integer, CoreHunt> oldHunts = new java.util.LinkedHashMap<>(this.hunts);
+        List<VaultAdapter.StatCore> oldCores = this.statCores;
+        this.hunts.clear();
         this.close();
         this.started = true;
         this.message = null;
@@ -432,6 +731,9 @@ final class BestPanel {
                         break;
                     }
                 }
+            }
+            if (sameCores(oldCores, this.statCores)) {
+                this.carryHunts(previous, oldHunts);
             }
         }
         List<VaultAdapter.DeckChoice> yourDecks = new ArrayList<>();
@@ -676,7 +978,10 @@ final class BestPanel {
 
     /** Searches every deck again with the current weights and caps. */
     void rerun() {
-        if (this.queue != null) {
+        if (this.queue != null && !this.hunts.isEmpty()) {
+            // The core mixes were sorted with the old weights: start over.
+            this.start();
+        } else if (this.queue != null) {
             this.settingsChanged = false;
             this.queue.restart(this.weights);
         }
@@ -810,6 +1115,8 @@ final class BestPanel {
         }
         int labelW = 34;
         int perRow = Math.max(1, (columnW - 2 * x - labelW + (PITCH_X - SQUARE)) / PITCH_X);
+        boolean coreLines = !this.statCores.isEmpty();
+        int pitchY = coreLines ? PITCH_Y_CORES : PITCH_Y;
         for (Map.Entry<Integer, List<Integer>> row : rows.entrySet()) {
             font.draw(pose, row.getKey() + " core", x, y + 7, GREY);
             List<Integer> types = row.getValue();
@@ -817,10 +1124,14 @@ final class BestPanel {
                 int index = types.get(i);
                 SearchQueue.Deck deck = queue.deck(index);
                 boolean yours = deck.choice.type().equals(activeType) && !activeType.isEmpty();
-                this.drawSquare(pose, font, x + labelW + (i % perRow) * PITCH_X, y + (i / perRow) * PITCH_Y, index, deck.choice.icon(), yours,
-                    activeScore, activeDeck, base, mouseX, mouseY);
+                int sx = x + labelW + (i % perRow) * PITCH_X;
+                int sy = y + (i / perRow) * pitchY;
+                this.drawSquare(pose, font, sx, sy, index, deck.choice.icon(), yours, activeScore, activeDeck, base, mouseX, mouseY);
+                if (coreLines && row.getKey() > 0) {
+                    this.drawCoreLine(pose, font, sx, sy + SQUARE + 10, index, activeScore, mouseX, mouseY);
+                }
             }
-            y += ((types.size() + perRow - 1) / perRow) * PITCH_Y;
+            y += ((types.size() + perRow - 1) / perRow) * pitchY;
         }
         y += 2;
 
@@ -998,6 +1309,49 @@ final class BestPanel {
         this.regions.add(new Region(sx, sy, SQUARE, SQUARE, () -> this.select(index)));
         if (hover) {
             this.tooltip = this.squareTooltip(index, deck, gain, activeDeck, index == selected);
+        }
+    }
+
+    /**
+     * Under a deck type's gain, in brackets and the core colour: the gain with
+     * its best cores found (see CoreHunt); "~" while the hunt goes on, "(...)"
+     * before anything is found. Click it to put that type and those cores in
+     * the gold deck.
+     */
+    private void drawCoreLine(PoseStack pose, Font font, int sx, int sy, int typeIndex, Double activeScore, int mouseX, int mouseY) {
+        CoreHunt hunt = this.hunts.get(typeIndex);
+        Combo best = hunt == null ? null : this.bestCombo(hunt);
+        String text;
+        if (best == null || activeScore == null) {
+            text = "(...)";
+        } else {
+            double gain = bestScore(this.queue.deck(best.index())) - activeScore;
+            text = "(" + (this.huntRough(hunt) ? "~" : "") + (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain) + ")";
+        }
+        this.small(pose, font, text, sx + SQUARE / 2.0F, sy, best == null ? DIM : CORE_GREEN);
+        boolean hover = inside(mouseX, mouseY, sx - 4, sy - 1, SQUARE + 8, 9);
+        if (best != null) {
+            this.regions.add(new Region(sx - 4, sy - 1, SQUARE + 8, 9, () -> this.loadCombo(typeIndex, best)));
+        }
+        if (hover) {
+            List<Component> lines = new ArrayList<>();
+            lines.add(new TextComponent("Best cores for it"));
+            if (best == null) {
+                lines.add(new TextComponent(hunt == null ? "§7Waiting for its own search to finish." : "§7Trying your cores..."));
+            } else {
+                StringBuilder names = new StringBuilder();
+                for (ItemStack core : best.cores()) {
+                    names.append(names.length() == 0 ? "" : " + ").append(core.getHoverName().getString());
+                }
+                lines.add(new TextComponent("§a" + names + ": §f" + text));
+                lines.add(new TextComponent("§7" + hunt.mixes.size() + " mixes of your cores scored on its best layout without cores;"));
+                lines.add(new TextComponent("§7the top " + hunt.searched.size() + " searched quickly, the best " + FULL_MIXES + " of those in full."));
+                if (this.huntRough(hunt)) {
+                    lines.add(new TextComponent("§8Still searching: it may change."));
+                }
+                lines.add(new TextComponent("§7Click to put it, with those cores, in the gold deck."));
+            }
+            this.tooltip = lines;
         }
     }
 

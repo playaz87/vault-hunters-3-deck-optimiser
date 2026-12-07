@@ -112,6 +112,18 @@ crafted (say 1 to 3) is put in the row for the most; a core that picks its
 slots at random when socketed says so. A look only: you craft the deck and
 socket the cores yourself.
 
+Under each deck type with sockets, in brackets and a lighter green: the gain
+with its **best cores** found, by itself. Once the type's own search is done,
+every mix of your stat cores (up to its sockets, one of each kind) is scored
+on its best layout without cores, a little each tick; the top 5 mixes get a
+quick search each (a core can want a different layout), and the best 2 of
+those a full one, all after everything else. `(...)` means nothing yet, a
+`~` that it is still searching. Hover it for the cores; click it to put that
+type, with those cores, in the gold deck. The status (`i`) says how many
+mixes were scored, in how long, and how the searches are getting on. Picking
+another Active deck keeps what was found; changing weights or caps (Re-run)
+starts over.
+
 Your **Active deck's own cores** are in the Active box: the cores it can take
 by Vault's rules (a free socket, or better than the matching core it has),
 each with the gain of your deck with it socketed, in its best layout. Hover
