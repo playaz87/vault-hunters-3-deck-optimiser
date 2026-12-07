@@ -1178,11 +1178,13 @@ final class BestPanel {
         // Tabs: Best, and Betterer for later.
         this.tab(pose, font, x, y, 44, "Best", true);
         this.tab(pose, font, x + 48, y, 56, "Betterer", false);
-        font.draw(pose, "(later)", x + 110, y + 4, DIM);
+        if (x + 110 + font.width("(later)") <= columnW - 4) {
+            font.draw(pose, "(later)", x + 110, y + 4, DIM);
+        }
         y += 22;
 
-        font.draw(pose, "Deck types you have unlocked", x, y, WHITE);
-        y += 11;
+        // The column narrows with the window: lines wrap rather than run into the boxes beside it.
+        y = this.wrapped(pose, font, new TextComponent("Deck types you have unlocked"), x, y, columnW - 12, WHITE);
         SearchQueue queue = this.queue;
         if (queue == null) {
             font.draw(pose, font.plainSubstrByWidth(this.message == null ? "Reading the decks..." : this.message, columnW - 12), x, y, GREY);
@@ -1191,8 +1193,7 @@ final class BestPanel {
         }
         SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
         String against = activeDeck == null ? "no deck (none in the slot or equipped)" : this.activeDescription();
-        font.draw(pose, font.plainSubstrByWidth("Gain = best layout vs " + against + ".", columnW - 12), x, y, GREY);
-        y += 14;
+        y = this.wrapped(pose, font, new TextComponent("Gain = best layout vs " + against + "."), x, y, columnW - 12, GREY) + 3;
 
         Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
         String activeType = activeDeck == null ? "" : activeDeck.choice.type();
@@ -1227,25 +1228,23 @@ final class BestPanel {
         y += 2;
 
         // The legend: gold, and the dot.
-        int lx = x;
-        lx += font.draw(pose, "Gold", lx, y, GOLD) - lx;
-        lx += font.draw(pose, ": in the preview.  ", lx, y, GREY) - lx;
-        lx += font.draw(pose, "Dot", lx, y, this.activeColour() & 0xFFFFFF) - lx;
-        font.draw(pose, font.plainSubstrByWidth(": your deck's type.", Math.max(0, columnW - lx - 6)), lx, y, GREY);
-        y += 16;
+        net.minecraft.network.chat.MutableComponent legend = new TextComponent("Gold").withStyle(style -> style.withColor(GOLD))
+            .append(new TextComponent(": in the preview.  ").withStyle(style -> style.withColor(GREY)))
+            .append(new TextComponent("Dot").withStyle(style -> style.withColor(this.activeColour() & 0xFFFFFF)))
+            .append(new TextComponent(": your deck's type.").withStyle(style -> style.withColor(GREY)));
+        y = this.wrapped(pose, font, legend, x, y, columnW - 12, GREY) + 6;
 
         // The gold deck's sockets: the cores picked for it. Click one to take it out.
         int sockets = this.goldSockets();
         if (base < 0) {
-            font.draw(pose, font.plainSubstrByWidth("Gold deck: pick a deck type above.", columnW - 12), x, y, GREY);
-            y += 14;
+            y = this.wrapped(pose, font, new TextComponent("Gold deck: pick a deck type above."), x, y, columnW - 12, GREY) + 4;
         } else {
             VaultAdapter.DeckChoice choice = queue.deck(base).choice;
-            int gx = font.draw(pose, font.plainSubstrByWidth("Gold deck: " + typeName(choice), columnW - 90), x, y, GOLD);
             int fewest = Math.max(0, choice.socketsMin());
             String count = sockets == 0 ? "no sockets" : fewest < sockets ? fewest + "-" + sockets + " sockets" : sockets + (sockets == 1 ? " socket" : " sockets");
-            font.draw(pose, "  " + count, gx, y, GREY);
-            y += 12;
+            net.minecraft.network.chat.MutableComponent line = new TextComponent("Gold deck: " + typeName(choice)).withStyle(style -> style.withColor(GOLD))
+                .append(new TextComponent("  " + count).withStyle(style -> style.withColor(GREY)));
+            y = this.wrapped(pose, font, line, x, y, columnW - 12, GOLD) + 2;
             for (int i = 0; i < sockets; i++) {
                 int sx = x + i * PITCH_X;
                 boolean filled = i < this.goldCores.size();
@@ -1274,12 +1273,11 @@ final class BestPanel {
         }
 
         // Cores you carry or keep in the chest by the binder: only ever into the gold deck.
-        int cx = font.draw(pose, "Cores", x, y, WHITE);
-        font.draw(pose, font.plainSubstrByWidth(" into the gold deck: you carry, or in the chest", Math.max(0, columnW - cx - 6)), cx, y, GREY);
-        y += 12;
+        net.minecraft.network.chat.MutableComponent heading = new TextComponent("Cores").withStyle(style -> style.withColor(WHITE))
+            .append(new TextComponent(" into the gold deck: you carry, or in the chest").withStyle(style -> style.withColor(GREY)));
+        y = this.wrapped(pose, font, heading, x, y, columnW - 12, WHITE) + 2;
         if (this.statCores.isEmpty()) {
-            font.draw(pose, font.plainSubstrByWidth("No stat cores in your inventory or the chest by the binder.", columnW - 12), x, y, GREY);
-            y += 12;
+            y = this.wrapped(pose, font, new TextComponent("No stat cores in your inventory or the chest by the binder."), x, y, columnW - 12, GREY) + 2;
         } else {
             boolean usable = sockets > 0;
             int corePerRow = Math.max(1, (columnW - 2 * x + (PITCH_X - SQUARE)) / PITCH_X);
@@ -1316,9 +1314,17 @@ final class BestPanel {
                 }
             }
             y += ((this.statCores.size() + corePerRow - 1) / corePerRow) * (SQUARE + 4);
-            String hint = "Click: first socket. Shift-click: next empty one.";
-            this.small(pose, font, hint, x + font.width(hint) * 0.375F, y + 1, GREY);
-            y += 10;
+            // At three-quarter size, wrapped to the column.
+            for (net.minecraft.util.FormattedCharSequence hint : font.split(new TextComponent("Click: first socket. Shift-click: next empty one."),
+                (int) ((columnW - 12) / 0.75F))) {
+                pose.pushPose();
+                pose.translate(x, y + 1, 0.0);
+                pose.scale(0.75F, 0.75F, 1.0F);
+                font.draw(pose, hint, 0, 0, GREY);
+                pose.popPose();
+                y += 8;
+            }
+            y += 2;
         }
 
         this.drawJeiRow(pose, font, screen, mouseX, mouseY);
@@ -1993,6 +1999,15 @@ final class BestPanel {
     }
 
     /** Text at three-quarter size, centred on cx. */
+    /** Text wrapped to maxW, a line every 10 pixels from y; returns the y under the last line. */
+    private int wrapped(PoseStack pose, Font font, Component text, int x, int y, int maxW, int colour) {
+        for (net.minecraft.util.FormattedCharSequence line : font.split(text, Math.max(20, maxW))) {
+            font.draw(pose, line, x, y, colour);
+            y += 10;
+        }
+        return y;
+    }
+
     private void small(PoseStack pose, Font font, String text, float cx, float y, int colour) {
         pose.pushPose();
         pose.translate(cx, y, 0.0);
