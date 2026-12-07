@@ -81,6 +81,8 @@ final class SearchQueue {
          */
         volatile boolean background;
         volatile boolean quickOnly;
+        /** How far the running quick pass has got, 0 to 1. */
+        volatile double quickPart;
 
         Deck(int index, VaultAdapter.DeckChoice choice) {
             this.index = index;
@@ -110,6 +112,11 @@ final class SearchQueue {
 
         synchronized boolean fullRunning() {
             return this.full == null && this.fullAssigned > 0;
+        }
+
+        /** Whether the quick pass is running now (picked up by a search thread, not done). */
+        boolean quickRunning() {
+            return this.quickAssigned && this.quick == null;
         }
 
         /** The best results so far: the full search's if done, else the quick pass's, else none. */
@@ -392,6 +399,7 @@ final class SearchQueue {
             this.generation++;
             for (Deck deck : this.decks) {
                 deck.quickAssigned = false;
+                deck.quickPart = 0.0;
                 deck.fullAssigned = 0;
                 deck.fullDone = 0;
                 deck.retry.clear();
@@ -743,6 +751,9 @@ final class SearchQueue {
                     }
                 }
             } : p -> {
+                if (!this.stale(unit)) {
+                    deck.quickPart = p;
+                }
             };
             // A quick run gets one clean-up pass; on a big deck the full clean-up costs more than the run.
             result = Annealer.restart(unit.problem, unit.full ? this.iterations : this.quickIterations,
@@ -768,6 +779,7 @@ final class SearchQueue {
                     }
                 } else {
                     deck.quickAssigned = false;
+                    deck.quickPart = 0.0;
                 }
             } else if (unit.generation == this.generation) {
                 if (unit.full) {

@@ -521,10 +521,68 @@ final class BestPanel {
         if (hunt.plans.isEmpty()) {
             return "Nothing it can take: no free socket, and no better core.";
         }
-        if (!hunt.sorted()) {
-            return "Trying " + hunt.plans.size() + " plans...";
+        return null;
+    }
+
+    /** How far the plan hunt has got: what it is on, how much is done (0 to 1), and whether a search thread is on it. */
+    record HuntProgress(String text, double done, boolean running) {
+    }
+
+    /** The plan hunt's progress, for a bar in the Active box; null when it is done (or has nothing to do). */
+    HuntProgress planProgress() {
+        PlanHunt hunt = this.planHunt;
+        if (this.queue == null || this.active < 0 || this.statCores.isEmpty()) {
+            return null;
         }
-        return this.activePlans().isEmpty() ? "Searching the best plans..." : null;
+        if (hunt == null) {
+            SearchQueue.Deck deck = this.queue.deck(this.active);
+            return new HuntProgress("Waiting for your deck's own search", deck.fullProgress(), deck.fullRunning());
+        }
+        if (hunt.plans.isEmpty()) {
+            return null;
+        }
+        if (!hunt.sorted()) {
+            return new HuntProgress("Scoring " + hunt.plans.size() + " plans", hunt.cursor / (double) hunt.plans.size(), true);
+        }
+        if (hunt.searched.isEmpty()) {
+            return null;
+        }
+        double sum = 0.0;
+        int done = 0;
+        int count = 0;
+        boolean running = false;
+        if (!hunt.fullPicked) {
+            for (PlanDeck plan : hunt.searched) {
+                SearchQueue.Deck deck = this.queue.deck(plan.index());
+                count++;
+                if (deck.quick != null || deck.captureError != null) {
+                    sum += 1.0;
+                    done++;
+                } else {
+                    sum += deck.quickPart;
+                    running |= deck.quickRunning();
+                }
+            }
+            return new HuntProgress("Quick searches " + done + "/" + count + (running ? "" : ", waiting for the other searches"),
+                sum / Math.max(1, count), running);
+        }
+        for (PlanDeck plan : hunt.searched) {
+            SearchQueue.Deck deck = this.queue.deck(plan.index());
+            if (deck.quickOnly || deck.captureError != null) {
+                continue;
+            }
+            count++;
+            if (deck.full != null) {
+                done++;
+            }
+            sum += deck.fullProgress();
+            running |= deck.fullRunning();
+        }
+        if (count == 0 || done == count) {
+            return null;
+        }
+        return new HuntProgress("Full searches " + done + "/" + count + (running ? "" : ", waiting for the other searches"),
+            sum / count, running);
     }
 
     /** The best plans found so far, at most three, best first. */
