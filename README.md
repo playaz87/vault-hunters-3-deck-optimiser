@@ -158,6 +158,10 @@ its own cards, since Apply cannot take cards out of another deck (see
 
 Above them, a box over each deck, and the stats over the binder:
 
+Both boxes keep their heading at the top and Apply at the bottom; what is in
+between scrolls with the mouse wheel when it does not fit (a thin bar on the
+right shows it), a whole row at a time.
+
 - **Preview layouts** (gold), over the preview: the best three layouts of
   the deck type or core picked in Best, with their gains over your Active
   deck as it is. The row you pick (#1 to start) is the one in the preview.

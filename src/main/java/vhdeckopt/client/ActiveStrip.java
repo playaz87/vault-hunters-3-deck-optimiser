@@ -85,6 +85,71 @@ final class ActiveStrip {
     }
 
     /**
+     * A box's middle, between its heading and Apply: a list of items (rows,
+     * lines, the cores), scrolled a whole item at a time, so nothing is drawn
+     * cut in half. place(h) for each item in order: where to draw it, or NONE
+     * when it is scrolled off or does not fit.
+     */
+    private static final class Scroller {
+        static final int NONE = Integer.MIN_VALUE;
+        int first;
+        private int top;
+        private int bottom;
+        private int y;
+        private int item;
+        private int shown;
+        private boolean below;
+
+        void begin(int top, int bottom) {
+            this.top = top;
+            this.bottom = bottom;
+            this.y = top;
+            this.item = 0;
+            this.shown = 0;
+            this.below = false;
+        }
+
+        int place(int h) {
+            int index = this.item++;
+            if (index < this.first) {
+                return NONE;
+            }
+            if (this.below || this.y + h > this.bottom) {
+                this.below = true;
+                return NONE;
+            }
+            int at = this.y;
+            this.y += h;
+            this.shown++;
+            return at;
+        }
+
+        void scroll(int direction) {
+            if (direction > 0 && this.below) {
+                this.first++;
+            } else if (direction < 0 && this.first > 0) {
+                this.first--;
+            }
+        }
+
+        /** After the items: keeps the list in range, and draws a scroll bar when there is more above or below. */
+        void end(PoseStack pose, int barX) {
+            if (this.first > 0 && this.first >= this.item) {
+                this.first = Math.max(0, this.item - 1);
+            }
+            if (this.first == 0 && !this.below) {
+                return;
+            }
+            int barH = this.bottom - this.top;
+            int total = Math.max(1, this.item);
+            int thumbH = Math.max(6, barH * Math.max(1, this.shown) / total);
+            int thumbY = this.top + (barH - thumbH) * this.first / Math.max(1, total - Math.max(1, this.shown));
+            GuiComponent.fill(pose, barX, this.top, barX + 2, this.bottom, 0xFF2B2B33);
+            GuiComponent.fill(pose, barX, Math.min(thumbY, this.bottom - thumbH), barX + 2, Math.min(thumbY, this.bottom - thumbH) + thumbH, 0xFF9A9AA8);
+        }
+    }
+
+    /**
      * One box's layouts. The Active box: row 0 is the deck as it is, then the
      * better layouts. The Preview box: row 0 is your Active deck as it is (the
      * gains are measured from it, but it is not listed), then the preview
@@ -110,6 +175,7 @@ final class ActiveStrip {
         double[] nowTotals;
         VaultAdapter.DeckProblem nowProblem;
         Scoring nowScoring;
+        final Scroller scroller = new Scroller();
 
         Box(boolean gold) {
             this.gold = gold;
@@ -127,6 +193,7 @@ final class ActiveStrip {
             this.nowTotals = null;
             this.nowProblem = null;
             this.nowScoring = null;
+            this.scroller.first = 0;
         }
 
         /** Picks up the deck once it is read, and its layouts whenever the search has new ones. */
@@ -144,6 +211,7 @@ final class ActiveStrip {
             }
             if (this.problem != deck.problem || subject != this.shownSubject) {
                 this.shownSubject = subject;
+                this.scroller.first = 0;
                 this.selected = 0;
                 this.textFor = -1;
                 this.problem = deck.problem;
@@ -415,6 +483,15 @@ final class ActiveStrip {
 
     /** Mouse wheel over the stats list scrolls it. */
     boolean scroll(double delta, double mouseX, double mouseY, AbstractContainerScreen<?> screen) {
+        if (mouseY >= 0 && mouseY < this.bottom(screen)) {
+            for (Box box : List.of(this.preview, this.active)) {
+                int left = box == this.preview ? this.previewBoxX(screen) : this.activeBoxX(screen);
+                if (mouseX >= left && mouseX < left + this.boxW()) {
+                    box.scroller.scroll(delta > 0 ? -1 : 1);
+                    return true;
+                }
+            }
+        }
         int x = this.statsX(screen);
         if (mouseX >= x && mouseX < x + this.statsW(screen) && mouseY >= 0 && mouseY < this.bottom(screen)) {
             this.scroll -= (int) Math.signum(delta) * 2;
@@ -659,32 +736,42 @@ final class ActiveStrip {
                 double nowScore = box.nowScore();
                 this.small(pose, font, "gains vs your Active deck (" + OptimizerOverlay.number(nowScore) + ")", x, y, DIM, w);
                 y += 11;
+                // The rest scrolls (mouse wheel), between here and Apply.
+                Scroller list = box.scroller;
+                list.begin(y, bottom - 27);
                 for (int i = 1; i < box.views.size(); i++) {
+                    int ry = list.place(ROW);
+                    if (ry == Scroller.NONE) {
+                        continue;
+                    }
                     View view = box.views.get(i);
-                    boolean hover = inside(mouseX, mouseY, x - 2, y - 1, w + 4, ROW);
+                    boolean hover = inside(mouseX, mouseY, x - 2, ry - 1, w + 4, ROW);
                     boolean picked = i == box.selected;
                     if (picked || hover) {
-                        GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? (GOLD | 0x40000000) : 0x20FFFFFF);
+                        GuiComponent.fill(pose, x - 2, ry - 2, x + w + 2, ry + ROW - 2, picked ? (GOLD | 0x40000000) : 0x20FFFFFF);
                     }
                     double score = box.scoring.score(view.totals());
                     double gain = score - nowScore;
-                    font.draw(pose, "#" + i, x, y, WHITE);
+                    font.draw(pose, "#" + i, x, ry, WHITE);
                     String scoreText = OptimizerOverlay.number(score);
-                    font.draw(pose, scoreText, x + 78 - font.width(scoreText), y, WHITE);
-                    font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, y, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                    font.draw(pose, scoreText, x + 78 - font.width(scoreText), ry, WHITE);
+                    font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, ry, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
                     final int index = i;
-                    this.regions.add(new Region(x - 2, y - 1, w + 4, ROW, () -> this.pickPreview(index)));
+                    this.regions.add(new Region(x - 2, ry - 1, w + 4, ROW, () -> this.pickPreview(index)));
                     if (hover) {
                         this.tooltip = List.of(new TextComponent(picked && this.active.selected == 0 ? "In the preview." : "Click to see it in the preview."));
                     }
-                    y += ROW;
                 }
                 if (deck.full == null) {
-                    progress(pose, font, x, y, w, deck, box.views.size() > 1);
-                    y += ROW;
+                    int ly = list.place(ROW);
+                    if (ly != Scroller.NONE) {
+                        progress(pose, font, x, ly, w, deck, box.views.size() > 1);
+                    }
                 } else if (box.views.size() == 1) {
-                    font.draw(pose, "No layouts found for it.", x, y, GREY);
-                    y += ROW;
+                    int ly = list.place(ROW);
+                    if (ly != Scroller.NONE) {
+                        font.draw(pose, "No layouts found for it.", x, ly, GREY);
+                    }
                 }
                 if (box.selected > 0 && box.selected < box.views.size()) {
                     // Previews use every card you have, your decks' too: say how many the picked one
@@ -694,27 +781,38 @@ final class ActiveStrip {
                     int[] layout = box.views.get(box.selected).layout();
                     int fromDecks = box.problem.fromOtherDecks(layout, yours);
                     int fromYours = activeIndex >= 0 ? box.problem.fromOtherDecks(layout, "") - fromDecks : 0;
-                    y += 3;
-                    int lineTop = y;
+                    String why2 = "Previews use every card you have, including those in your other decks"
+                        + " (the binder slot's, your Curio, your inventory's). Your Active deck only uses them with the"
+                        + " two-card switch on (bottom left), and Apply can't take cards out of a deck: move them into"
+                        + " the binder first.";
                     if (fromYours > 0) {
-                        font.draw(pose, font.plainSubstrByWidth("#" + box.selected + ": " + fromYours + " from "
-                            + this.owner.activeDescription(), w), x, y, this.owner.activeColour() & 0xFFFFFF);
-                        y += ROW;
+                        int ly = list.place(ROW + 3);
+                        if (ly != Scroller.NONE) {
+                            font.draw(pose, font.plainSubstrByWidth("#" + box.selected + ": " + fromYours + " from "
+                                + this.owner.activeDescription(), w), x, ly + 3, this.owner.activeColour() & 0xFFFFFF);
+                            if (inside(mouseX, mouseY, x, ly + 2, w, ROW)) {
+                                this.tooltip = wrap(font, why2, 220);
+                            }
+                        }
                     }
-                    String text = (fromYours > 0 ? "    " : "#" + box.selected + ": ") + (fromDecks == 0 ? "none from your other decks"
-                        : fromDecks + (fromDecks == 1 ? " card" : " cards") + " from your other decks");
-                    font.draw(pose, font.plainSubstrByWidth(text, w), x, y, fromDecks == 0 ? GREY : WHITE);
-                    if (inside(mouseX, mouseY, x, lineTop - 1, w, y + ROW - lineTop)) {
-                        this.tooltip = wrap(font, "Previews use every card you have, including those in your other decks"
-                            + " (the binder slot's, your Curio, your inventory's). Your Active deck only uses them with the"
-                            + " two-card switch on (bottom left), and Apply can't take cards out of a deck: move them into"
-                            + " the binder first.", 220);
+                    int ly = list.place(fromYours > 0 ? ROW : ROW + 3);
+                    if (ly != Scroller.NONE) {
+                        int ty = fromYours > 0 ? ly : ly + 3;
+                        String text = (fromYours > 0 ? "    " : "#" + box.selected + ": ") + (fromDecks == 0 ? "none from your other decks"
+                            : fromDecks + (fromDecks == 1 ? " card" : " cards") + " from your other decks");
+                        font.draw(pose, font.plainSubstrByWidth(text, w), x, ty, fromDecks == 0 ? GREY : WHITE);
+                        if (inside(mouseX, mouseY, x, ty - 1, w, ROW)) {
+                            this.tooltip = wrap(font, why2, 220);
+                        }
                     }
-                    y += ROW;
                 }
                 if (box.error != null) {
-                    font.draw(pose, font.plainSubstrByWidth(box.error, w), x, bottom - 36, RED);
+                    int ly = list.place(ROW);
+                    if (ly != Scroller.NONE) {
+                        font.draw(pose, font.plainSubstrByWidth(box.error, w), x, ly, RED);
+                    }
                 }
+                list.end(pose, left + this.boxW() - 4);
             }
         }
         this.greyApply(pose, font, x, bottom - 24, w, why, mouseX, mouseY);
@@ -748,81 +846,107 @@ final class ActiveStrip {
             this.greyApply(pose, font, x, bottom - 24, w, "Reading your deck...", mouseX, mouseY);
             return;
         }
+        // Between here and Apply, everything scrolls (mouse wheel): the rows, the lines under them, the cores.
+        Scroller list = box.scroller;
+        list.begin(y, bottom - 27);
         double currentScore = box.nowScore();
         for (int i = 0; i < box.views.size(); i++) {
+            int ry = list.place(ROW);
+            if (ry == Scroller.NONE) {
+                continue;
+            }
             View view = box.views.get(i);
-            boolean hover = inside(mouseX, mouseY, x - 2, y - 1, w + 4, ROW);
+            boolean hover = inside(mouseX, mouseY, x - 2, ry - 1, w + 4, ROW);
             boolean picked = i > 0 && i == box.selected;
             if (picked || hover) {
-                GuiComponent.fill(pose, x - 2, y - 2, x + w + 2, y + ROW - 2, picked ? (colour & 0xFFFFFF) | 0x40000000 : 0x20FFFFFF);
+                GuiComponent.fill(pose, x - 2, ry - 2, x + w + 2, ry + ROW - 2, picked ? (colour & 0xFFFFFF) | 0x40000000 : 0x20FFFFFF);
             }
             double score = box.scoring.score(view.totals());
-            font.draw(pose, i == 0 ? "Current" : "#" + i, x, y, WHITE);
+            font.draw(pose, i == 0 ? "Current" : "#" + i, x, ry, WHITE);
             String scoreText = OptimizerOverlay.number(score);
-            font.draw(pose, scoreText, x + 78 - font.width(scoreText), y, WHITE);
+            font.draw(pose, scoreText, x + 78 - font.width(scoreText), ry, WHITE);
             if (i > 0) {
                 double gain = score - currentScore;
-                font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, y, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, ry, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
                 String moves = view.changes() + (view.changes() == 1 ? " move" : " moves");
-                this.small(pose, font, moves, x + w - font.width(moves) * 0.75F, y + 1, GREY, w);
+                this.small(pose, font, moves, x + w - font.width(moves) * 0.75F, ry + 1, GREY, w);
             }
             final int index = i;
-            this.regions.add(new Region(x - 2, y - 1, w + 4, ROW, () -> this.pickActive(index)));
+            this.regions.add(new Region(x - 2, ry - 1, w + 4, ROW, () -> this.pickActive(index)));
             if (hover && i > 0) {
                 this.tooltip = List.of(new TextComponent(i == box.selected ? "Click to hide it from the preview." : "Click to see it in the preview."));
             }
-            y += ROW;
         }
         if (deck.full == null) {
-            progress(pose, font, x, y, w, deck, box.views.size() > 1);
-            y += ROW;
+            int ly = list.place(ROW);
+            if (ly != Scroller.NONE) {
+                progress(pose, font, x, ly, w, deck, box.views.size() > 1);
+            }
         } else if (box.views.size() == 1) {
-            font.draw(pose, "Already the best layout found.", x, y, GREY);
-            y += ROW;
+            int ly = list.place(ROW);
+            if (ly != Scroller.NONE) {
+                font.draw(pose, "Already the best layout found.", x, ly, GREY);
+            }
         }
         if (box.hiddenTies > 0 && deck.full != null) {
-            font.draw(pose, box.hiddenTies + (box.hiddenTies == 1 ? " equal layout hidden" : " equal layouts hidden"), x, y, GREY);
-            if (inside(mouseX, mouseY, x, y - 1, w, ROW)) {
-                this.tooltip = List.of(new TextComponent("Layouts with exactly the same score"),
-                    new TextComponent("§7as one shown or as your deck, such as its mirror"),
-                    new TextComponent("§7image. Only the one with the fewest moves is shown."));
+            int ly = list.place(ROW);
+            if (ly != Scroller.NONE) {
+                font.draw(pose, box.hiddenTies + (box.hiddenTies == 1 ? " equal layout hidden" : " equal layouts hidden"), x, ly, GREY);
+                if (inside(mouseX, mouseY, x, ly - 1, w, ROW)) {
+                    this.tooltip = List.of(new TextComponent("Layouts with exactly the same score"),
+                        new TextComponent("§7as one shown or as your deck, such as its mirror"),
+                        new TextComponent("§7image. Only the one with the fewest moves is shown."));
+                }
             }
-            y += ROW;
         }
-        int coresTop = bottom - 74;
-        if (box.views.size() > 1 && box.selected == 0 && y + 2 + ROW <= coresTop) {
-            font.draw(pose, font.plainSubstrByWidth("Click one to see it in the preview.", w), x, y + 2, DIM);
-        }
-        this.drawActiveCores(pose, font, screen, x, coresTop, w, colour, mouseX, mouseY);
-        // What Apply did, or the box's error: one line above Apply, the whole of it on hover.
+        // What Apply did, or the box's error, the whole of it on hover.
         String line = this.notice != null ? this.notice : box.error;
         if (line != null) {
-            int ly = bottom - 36;
-            int lineColour = this.notice != null ? (this.noticeGood ? GREEN : RED) : RED;
-            font.draw(pose, font.plainSubstrByWidth(line, w), x, ly, lineColour);
-            if (inside(mouseX, mouseY, x, ly - 1, w, ROW) && font.width(line) > w) {
-                this.tooltip = List.of(new TextComponent(line));
+            int ly = list.place(ROW);
+            if (ly != Scroller.NONE) {
+                int lineColour = this.notice != null ? (this.noticeGood ? GREEN : RED) : RED;
+                font.draw(pose, font.plainSubstrByWidth(line, w), x, ly, lineColour);
+                if (inside(mouseX, mouseY, x, ly - 1, w, ROW) && font.width(line) > w) {
+                    this.tooltip = List.of(new TextComponent(line));
+                }
             }
         }
+        if (box.views.size() > 1 && box.selected == 0) {
+            int ly = list.place(ROW);
+            if (ly != Scroller.NONE) {
+                font.draw(pose, font.plainSubstrByWidth("Click one to see it in the preview.", w), x, ly, DIM);
+            }
+        }
+        this.drawActiveCores(pose, font, list, x, w, colour, mouseX, mouseY);
+        list.end(pose, left + this.boxW() - 4);
         this.drawApply(pose, font, x, bottom - 24, w, deck, colour, mouseX, mouseY);
     }
 
     /**
      * Your Active deck's own cores, by Vault's rules (a free socket, or better
      * than the matching core it has): each with the gain of your deck with it
-     * socketed, in its best layout. A look only: socket it at an anvil.
+     * socketed, in its best layout. A look only: socket it at an anvil. Two
+     * items of the box's list: the heading, and the cores (or "None").
      */
-    private void drawActiveCores(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int x, int y, int w, int colour,
-                                 int mouseX, int mouseY) {
-        this.small(pose, font, "Cores it can take (Vault's rules)", x, y, colour & 0xFFFFFF, w);
-        y += 9;
+    private void drawActiveCores(PoseStack pose, Font font, Scroller list, int x, int w, int colour, int mouseX, int mouseY) {
+        int ly = list.place(10);
+        if (ly != Scroller.NONE) {
+            this.small(pose, font, "Cores it can take (Vault's rules)", x, ly + 2, colour & 0xFFFFFF, w);
+        }
         List<Integer> trials = this.owner.activeCoreTrials();
         if (trials.isEmpty()) {
-            this.small(pose, font, "None: it needs a free socket, or a better core.", x, y + 2, GREY, w);
+            int ny = list.place(ROW);
+            if (ny != Scroller.NONE) {
+                this.small(pose, font, "None: it needs a free socket, or a better core.", x, ny + 2, GREY, w);
+            }
             return;
         }
         int s = 18;
         int pitch = 22;
+        int y = list.place(s + 11);
+        if (y == Scroller.NONE) {
+            return;
+        }
         for (int i = 0; i < trials.size() && (i + 1) * pitch <= w + 4; i++) {
             int index = trials.get(i);
             VaultAdapter.CoreTrial trial = this.owner.coreTrial(index);
