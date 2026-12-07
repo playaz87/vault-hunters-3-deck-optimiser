@@ -27,6 +27,11 @@ Hunters team. It contains no Vault Hunters code or assets.
 3. Optional, for **Apply**: put the same JAR in the server's `mods/` folder and
    restart the server. Back up the world first; Apply moves real items.
 
+Client and server check each other's version when a binder opens. Nobody is
+refused a connection: if the server has no copy, an older one or a different
+one, **Apply** is greyed out and says so (and so does the status icon), and
+everything else works as without the server.
+
 If you play on a server you do not run, check that extra client mods are
 allowed there.
 

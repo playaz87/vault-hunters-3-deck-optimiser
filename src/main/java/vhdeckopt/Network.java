@@ -42,6 +42,15 @@ public final class Network {
         new ResourceLocation(VhDeckOptimizer.MOD_ID, "binder"), () -> "1", version -> true, version -> true);
     public static final SimpleChannel CORES = NetworkRegistry.newSimpleChannel(
         new ResourceLocation(VhDeckOptimizer.MOD_ID, "cores"), () -> "1", version -> true, version -> true);
+    /**
+     * Which version of these messages each side speaks. Bump it whenever a
+     * message changes shape. A client and server that differ still connect
+     * (nobody is refused), but Apply is greyed out with the reason; see Hello.
+     */
+    public static final int PROTOCOL = 2;
+    /** Its own channel, so a server from before the check simply does not have it. */
+    public static final SimpleChannel HELLO = NetworkRegistry.newSimpleChannel(
+        new ResourceLocation(VhDeckOptimizer.MOD_ID, "hello"), () -> "1", version -> true, version -> true);
     /** More cores than a chest holds: a message claiming more is refused. */
     private static final int MAX_CORES = 1_000;
     /** Cards per binder message, well under the game's size limit for one message even for cards with a lot of data. */
@@ -63,6 +72,33 @@ public final class Network {
             Optional.of(NetworkDirection.PLAY_TO_SERVER));
         CORES.registerMessage(1, ChestCores.class, ChestCores::write, ChestCores::read, ChestCores::handle,
             Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        HELLO.registerMessage(0, Hello.class, Hello::write, Hello::read, Hello::handle, Optional.empty());
+    }
+
+    /**
+     * Both ways: which PROTOCOL the sender speaks. The client says hello when a
+     * binder opens; the server answers with its own. The client greys Apply
+     * out unless they match.
+     */
+    public record Hello(int protocol) {
+        void write(FriendlyByteBuf buffer) {
+            buffer.writeVarInt(this.protocol);
+        }
+
+        static Hello read(FriendlyByteBuf buffer) {
+            return new Hello(buffer.readVarInt());
+        }
+
+        void handle(Supplier<NetworkEvent.Context> context) {
+            NetworkEvent.Context ctx = context.get();
+            ServerPlayer player = ctx.getSender();
+            if (player != null) {
+                ctx.enqueueWork(() -> HELLO.send(PacketDistributor.PLAYER.with(() -> player), new Hello(PROTOCOL)));
+            } else {
+                ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientHooks.serverProtocol(this.protocol)));
+            }
+            ctx.setPacketHandled(true);
+        }
     }
 
     /** Client to server: send me the deck cores in the first chest beside this open binder. */
@@ -240,10 +276,17 @@ public final class Network {
         }
 
         static Apply read(FriendlyByteBuf buffer) {
-            int containerId = buffer.readVarInt();
-            int where = buffer.readVarInt();
-            List<VaultAdapter.Wanted> expected = readSlots(buffer);
-            return new Apply(containerId, where, expected, readSlots(buffer));
+            try {
+                int containerId = buffer.readVarInt();
+                int where = buffer.readVarInt();
+                List<VaultAdapter.Wanted> expected = readSlots(buffer);
+                return new Apply(containerId, where, expected, readSlots(buffer));
+            } catch (RuntimeException e) {
+                // A client on another version of this mod, with Apply in another shape: answered
+                // politely in handle, rather than the connection dropping on a bad packet.
+                buffer.skipBytes(buffer.readableBytes());
+                return new Apply(-1, VaultAdapter.WHERE_NOWHERE, List.of(), null);
+            }
         }
 
         void handle(Supplier<NetworkEvent.Context> context) {
@@ -253,6 +296,11 @@ public final class Network {
                     return;
                 }
                 String refused;
+                if (this.layout == null) {
+                    CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new Result(false,
+                        "Your copy of the deck optimiser does not match the server's: put the same jar on both."));
+                    return;
+                }
                 try {
                     refused = VaultAdapter.apply(player, this.containerId, this.where, this.expected, this.layout);
                 } catch (RuntimeException e) {
