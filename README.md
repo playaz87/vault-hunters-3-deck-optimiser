@@ -74,7 +74,8 @@ deck of that type can have (**1 core**, **2 core**, ...; a row only when some
 type has that many), each showing what the best layout of a fresh, empty
 deck of that type would gain over your deck as it is now: the deck in the
 binder's slot, or your equipped deck when the slot is empty.
-A grey `~` number is rough, from a quick pass; it turns green (better) or red
+Under its tabs the column scrolls with the mouse wheel when it is taller
+than the window allows (a thin bar on its right edge shows it). A grey `~` number is rough, from a quick pass; it turns green (better) or red
 (worse) once that type's full search is done. A blue dot marks your deck's
 own type. Hover a square for details.
 
