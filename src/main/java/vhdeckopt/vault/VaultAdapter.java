@@ -570,6 +570,114 @@ public final class VaultAdapter {
     }
 
     /**
+     * What you could socket into a deck you have, by Vault's rules: up to its
+     * free sockets of cores of kinds it does not have yet, plus upgrades (a
+     * better roll of a kind it has, which replaces it and needs no socket).
+     * Every such plan, one core or more, from the stat cores given (one of
+     * each kind). Each plan lists its cores in socketing order. {free, used,
+     * sockets} go into counts if it is not null.
+     */
+    public static List<List<ItemStack>> corePlans(DeckChoice deck, List<StatCore> cores, int[] counts) {
+        List<List<ItemStack>> out = new ArrayList<>();
+        CardDeck cards = deck.stack().isEmpty() ? null : CardDeckItem.getCardDeck(deck.stack()).orElse(null);
+        if (cards == null) {
+            return out;
+        }
+        int used = cards.getModifiers().size();
+        int free = Math.max(0, cards.getSocketCount() - used);
+        if (counts != null && counts.length >= 3) {
+            counts[0] = free;
+            counts[1] = used;
+            counts[2] = cards.getSocketCount();
+        }
+        List<ItemStack> adds = new ArrayList<>();
+        List<ItemStack> upgrades = new ArrayList<>();
+        for (StatCore core : cores) {
+            DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core.core()).orElse(null);
+            if (modifier == null) {
+                continue;
+            }
+            DeckModifier<?> matching = cards.getMatchingModifier(modifier).orElse(null);
+            if (matching == null) {
+                adds.add(core.core());
+            } else if (modifier.isBetter(matching)) {
+                upgrades.add(core.core());
+            }
+        }
+        // Every subset of the adds that fits, with every subset of the upgrades; never empty.
+        List<List<ItemStack>> addSets = subsets(adds, free);
+        List<List<ItemStack>> upgradeSets = subsets(upgrades, upgrades.size());
+        for (List<ItemStack> a : addSets) {
+            for (List<ItemStack> u : upgradeSets) {
+                if (a.isEmpty() && u.isEmpty()) {
+                    continue;
+                }
+                List<ItemStack> plan = new ArrayList<>(a);
+                plan.addAll(u);
+                out.add(plan);
+            }
+        }
+        return out;
+    }
+
+    /** Every subset of items with at most most of them, the empty one included. */
+    private static List<List<ItemStack>> subsets(List<ItemStack> items, int most) {
+        List<List<ItemStack>> out = new ArrayList<>();
+        out.add(List.of());
+        for (ItemStack item : items) {
+            int size = out.size();
+            for (int i = 0; i < size; i++) {
+                if (out.get(i).size() < most) {
+                    List<ItemStack> bigger = new ArrayList<>(out.get(i));
+                    bigger.add(item);
+                    out.add(bigger);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * A deck you have with these cores socketed into a copy of it, one after
+     * another by the anvil's rule (see coreTrial), or null if one would not go
+     * in. A trial like coreTrial's, for several cores.
+     */
+    public static DeckChoice corePlan(DeckChoice deck, List<ItemStack> cores) {
+        if (cores.size() == 1) {
+            return coreTrial(deck, cores.get(0), false);
+        }
+        try {
+            ItemStack copy = deck.stack().copy();
+            CardDeck cards = CardDeckItem.getCardDeck(copy).orElse(null);
+            if (cards == null) {
+                return null;
+            }
+            StringBuilder names = new StringBuilder();
+            boolean rolls = false;
+            for (ItemStack core : cores) {
+                DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+                if (modifier == null) {
+                    return null;
+                }
+                DeckModifier<?> matching = cards.getMatchingModifier(modifier).orElse(null);
+                boolean fits = matching == null ? cards.getModifiers().size() < cards.getSocketCount() : modifier.isBetter(matching);
+                if (!fits) {
+                    return null;
+                }
+                // Rolled once here, so every evaluator scores the same plan deck.
+                cards.addModifier(modifier, JavaRandom.ofNanoTime());
+                rolls |= modifier instanceof ISlotModifier;
+                names.append(names.length() == 0 ? "" : " + ").append(core.getHoverName().getString());
+            }
+            CardDeckItem.setCardDeck(copy, cards);
+            return new DeckChoice(deck.label() + " + " + names, copy, null, false, deck.source(), names.toString(),
+                rolls, deck.type(), deck.icon(), WHERE_NOWHERE, List.of(), -1, -1);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
      * Deck shapes from config/the_vault/card/decks.json: rows of characters where
      * 'O' is a slot and 'A' an arcane slot. Types whose layouts all have weight 0
      * cannot be obtained and are skipped, and so are types you have not
@@ -1460,10 +1568,14 @@ public final class VaultAdapter {
         private final Card[][] copies;
         private final int[] used;
 
+        /** The deck copy's own cores, as read, for planCores to start from. */
+        private final List<DeckModifier<?>> ownCores;
+
         private Evaluator(DeckProblem problem) {
             this.problem = problem;
             // A fresh deck object per evaluator: real decks are re-read from the item's NBT.
             this.deck = buildDeck(problem.choice);
+            this.ownCores = new ArrayList<>(this.deck.getModifiers());
             int slots = problem.slotCount();
             this.positions = new CardPos[slots];
             for (CardPos pos : this.deck.getSlots()) {
@@ -1515,6 +1627,24 @@ public final class VaultAdapter {
          */
         public void setCores(List<ItemStack> cores, long seed) {
             this.deck.clearModifiers();
+            for (ItemStack core : cores) {
+                DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+                if (modifier != null) {
+                    this.deck.addModifier(modifier, JavaRandom.ofScrambled(seed++));
+                }
+            }
+        }
+
+        /**
+         * The deck copy's own cores, then these socketed after them as the
+         * anvil does (a better one of a kind replaces it), for scoring one
+         * layout with many plans (see corePlans). Empty puts the deck back as it was.
+         */
+        public void planCores(List<ItemStack> cores, long seed) {
+            this.deck.clearModifiers();
+            for (DeckModifier<?> own : this.ownCores) {
+                this.deck.addModifier(own, JavaRandom.ofScrambled(seed));
+            }
             for (ItemStack core : cores) {
                 DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
                 if (modifier != null) {

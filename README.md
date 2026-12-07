@@ -132,10 +132,18 @@ mixes were scored, in how long, and how the searches are getting on. Picking
 another Active deck keeps what was found; changing weights or caps (Re-run)
 starts over.
 
-Your **Active deck's own cores** are in the Active box: the cores it can take
-by Vault's rules (a free socket, or better than the matching core it has),
-each with the gain of your deck with it socketed, in its best layout. Hover
-one for details; socket it at an anvil to use it.
+Your **Active deck's own cores** are in the Active box, by Vault's rules: a
+free socket for a core of a new kind, or a better roll of a kind it has
+(which replaces it and needs no socket). It says how many sockets are used
+and free. With two or more free (or an upgrade that could go with a new
+core), it lists the **three best plans** of what to socket, such as
+"+ Crimson + Azure", each with the gain of your deck with them in its best
+layout over your deck as it is. Hover a plan for the split: your best layout
+without new cores, and what the cores add (with the layout they allow).
+Every plan is scored on your deck's best layout, the top 5 searched quickly
+and the best 2 in full, after everything else. Under the plans, **each
+alone**: every core it can take on its own, with its gain. Click a plan or a
+core to see it in the preview spot; socket them at an anvil to use them.
 
 At the bottom, between JEI's two corner buttons, two small icons with their
 words on hover. **Cards from my other decks** (two cards, lit when on; off by
