@@ -8,18 +8,24 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextComponent;
-import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import vhdeckopt.Network;
 import vhdeckopt.vault.VaultAdapter;
 
 /**
- * Hooks the Card Binder screen from outside: draws one extra button on it,
- * outlines required cards and lets Alt+click mark them, and, while the
+ * Hooks the Card Binder screen from outside: slides it to the bottom-right
+ * corner and draws our boxes around it (see BinderLayout) with the Best column
+ * and preview in them (BestPanel), draws one extra button on it that opens
+ * the old panel, and, while the
  * optimizer is open, draws that instead of the binder and swallows input. The
- * binder container itself stays open and untouched. The only thing ever sent
- * to the server is the Apply request, and only when the player confirms it.
+ * binder container itself stays open and untouched. Sent to the server: a
+ * request for the binder's cards and for the cores in the chest beside it
+ * when the optimizer opens (if the server has the mod), and the Apply
+ * request, only when the player confirms it.
  */
 public final class ClientHooks {
     private static final int BUTTON_X = 227;
@@ -31,6 +37,13 @@ public final class ClientHooks {
 
     private static final BinderCache CACHE = new BinderCache();
     private static OptimizerOverlay overlay;
+    /** The Best column and preview, always on while the binder is open (and slid into the corner). */
+    private static final BestPanel BEST = new BestPanel(CACHE);
+    /** Where the mouse was this frame, for drawing our boxes (the background event does not carry it). */
+    private static int mouseX;
+    private static int mouseY;
+    /** True while we draw the binder screen ourselves with the mouse moved away (see onDrawPre). */
+    private static boolean redrawing;
 
     private ClientHooks() {
     }
@@ -43,6 +56,11 @@ public final class ClientHooks {
         if (overlay != null) {
             overlay.close();
             overlay = null;
+            // Back to the binder: Best searches again, with any weights changed in the panel.
+            AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+            if (screen != null && BinderLayout.isPlaced(screen)) {
+                BEST.restart();
+            }
         }
     }
 
@@ -54,25 +72,260 @@ public final class ClientHooks {
         AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
         if (screen == null) {
             closeOverlay();
+            BinderLayout.forget();
+            BEST.close();
             return;
         }
         CACHE.observe(screen.getMenu());
         if (overlay != null) {
             overlay.tick();
+        } else if (BinderLayout.isPlaced(screen)) {
+            BEST.tick();
+        }
+    }
+
+    static {
+        CACHE.onStale(ClientHooks::requestBinder);
+    }
+
+    /** The server's PROTOCOL as it answered our hello, and the connection it answered on (a new server: ask again). */
+    private static Integer serverProtocol;
+    private static Object serverProtocolFor;
+
+    /** The server answered our hello. */
+    public static void serverProtocol(int protocol) {
+        Minecraft mc = Minecraft.getInstance();
+        serverProtocol = protocol;
+        serverProtocolFor = mc.getConnection() == null ? null : mc.getConnection().getConnection();
+    }
+
+    /** Says hello to the server (when a binder opens), if its copy of the mod can answer. */
+    static void sayHello() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.getConnection() != null && Network.HELLO.isRemotePresent(mc.getConnection().getConnection())) {
+            Network.HELLO.sendToServer(new Network.Hello(Network.PROTOCOL));
+        }
+    }
+
+    /**
+     * Why Apply cannot work with this server, or null when it can: no mod on
+     * the server, an older one (from before the version check), a different
+     * version, or its answer not in yet. Nobody is refused a connection over it.
+     */
+    static String serverProblem() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.getConnection() == null) {
+            return "Not connected.";
+        }
+        Object connection = mc.getConnection().getConnection();
+        if (!Network.CHANNEL.isRemotePresent(mc.getConnection().getConnection())) {
+            return "The server does not have this mod: move the cards by hand, or add it to the server.";
+        }
+        if (!Network.HELLO.isRemotePresent(mc.getConnection().getConnection())) {
+            return "The server has an older version of this mod: put the same jar on the server as yours.";
+        }
+        if (serverProtocol == null || serverProtocolFor != connection) {
+            return "Checking the server's version of this mod...";
+        }
+        if (serverProtocol != Network.PROTOCOL) {
+            return "The server has a different version of this mod (server " + serverProtocol + ", yours " + Network.PROTOCOL
+                + "): put the same jar on both.";
+        }
+        return null;
+    }
+
+    /** Whether the server has a copy of the mod that can send the binder's cards. */
+    static boolean serverSendsBinder() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc.getConnection() != null && Network.BINDER.isRemotePresent(mc.getConnection().getConnection());
+    }
+
+    /** Asks the server for every card in the open binder, if it can send them. */
+    static void requestBinder() {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen != null && serverSendsBinder()) {
+            Network.BINDER.sendToServer(new Network.BinderRequest(screen.getMenu().containerId));
+        }
+    }
+
+    /** The cores the server found in the first chest beside the open binder, and where; empty when none. */
+    private static List<ItemStack> foundCores = List.of();
+    private static String chestWhere = "";
+    private static int chestFor = -1;
+
+    /** Whether the server has a copy of the mod that can send the cores beside the binder. */
+    static boolean serverSendsCores() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc.getConnection() != null && Network.CORES.isRemotePresent(mc.getConnection().getConnection());
+    }
+
+    /** Asks the server for the cores in the first chest beside the open binder, if it can send them. */
+    static void requestCores() {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen != null && serverSendsCores()) {
+            Network.CORES.sendToServer(new Network.CoresRequest(screen.getMenu().containerId));
+        }
+    }
+
+    /** The cores found beside this open binder (empty if none, or not yet known). */
+    static List<ItemStack> chestCores(AbstractContainerMenu menu) {
+        return menu != null && menu.containerId == chestFor ? foundCores : List.of();
+    }
+
+    /** Where those cores are, in words ("" if none were found). */
+    static String chestWhere(AbstractContainerMenu menu) {
+        return menu != null && menu.containerId == chestFor ? chestWhere : "";
+    }
+
+    /** Called when the server answers a cores request. */
+    public static void chestCores(int containerId, String where, List<ItemStack> cores) {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen == null || screen.getMenu().containerId != containerId) {
+            return;
+        }
+        boolean changed = chestFor != containerId || !where.equals(chestWhere) || cores.size() != foundCores.size();
+        foundCores = List.copyOf(cores);
+        chestWhere = where;
+        chestFor = containerId;
+        if (changed && overlay != null) {
+            // Read everything again, with the core trials these cores make.
+            overlay.start(screen.getMenu());
+        } else if (changed) {
+            BEST.coresArrived();
+        }
+    }
+
+    /** Called with each part of the binder's cards the server sends. */
+    public static void binderPart(int containerId, int total, List<VaultAdapter.Seen> cards) {
+        AbstractContainerScreen<?> screen = binder(Minecraft.getInstance().screen);
+        if (screen == null || screen.getMenu().containerId != containerId) {
+            return;
+        }
+        if (CACHE.receive(screen.getMenu(), total, cards)) {
+            // The whole binder is in: read everything again with it.
+            if (overlay != null) {
+                overlay.start(screen.getMenu());
+            } else {
+                BEST.binderArrived();
+            }
         }
     }
 
     /** Called when the server answers an Apply request. */
     public static void applyResult(boolean applied, String text) {
+        if (overlay == null) {
+            BEST.applyResult(applied, text);
+            return;
+        }
         if (overlay != null) {
             overlay.applyResult(applied, text);
         }
     }
 
+    /** Each time Vault builds the binder screen (opening, resizing), slide it to the corner. */
+    /** True while the binder screen is drawn at BINDER_SCALE in place of the player's own GUI scale. */
+    private static boolean scaleForced;
+    /** True while re-laying the screen at the new scale (the nested setup does the placing). */
+    private static boolean rescaling;
+
+    @SubscribeEvent
+    public static void onInit(ScreenEvent.InitScreenEvent.Post event) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null) {
+            if (!rescaling && forceScale(screen)) {
+                return;
+            }
+            BinderLayout.place(screen);
+            sayHello();
+            if (BinderLayout.isPlaced(screen) && !BEST.isFor(screen.getMenu())) {
+                BEST.open(screen.getMenu());
+            }
+        }
+    }
+
+    /**
+     * The binder is laid out for GUI scale 3: at any other scale, if the window
+     * is big enough, switch to 3 for as long as the binder is open and lay the
+     * screen out again at once, before its first frame is drawn (no flicker).
+     * The player's own setting is never changed; onOpen puts their scale back.
+     * Also catches the window being resized with the binder open. True when it
+     * re-laid the screen.
+     */
+    private static boolean forceScale(AbstractContainerScreen<?> screen) {
+        Minecraft mc = Minecraft.getInstance();
+        com.mojang.blaze3d.platform.Window window = mc.getWindow();
+        int scale = BinderLayout.BINDER_SCALE;
+        if (window.getGuiScale() == scale) {
+            return false;
+        }
+        int width = (int) Math.ceil(window.getWidth() / (double) scale);
+        int height = (int) Math.ceil(window.getHeight() / (double) scale);
+        if (!BinderLayout.fits(width, height)) {
+            // Too small at 3: the player's scale stays, and the Best button says why.
+            return false;
+        }
+        window.setGuiScale(scale);
+        scaleForced = true;
+        rescaling = true;
+        try {
+            screen.resize(mc, window.getGuiScaledWidth(), window.getGuiScaledHeight());
+        } finally {
+            rescaling = false;
+        }
+        return true;
+    }
+
+    /** Another screen (or none) is opening: put the player's own GUI scale back first, before it is laid out. */
+    @SubscribeEvent
+    public static void onOpen(net.minecraftforge.client.event.ScreenOpenEvent event) {
+        if (scaleForced && binder(event.getScreen()) == null) {
+            Minecraft mc = Minecraft.getInstance();
+            com.mojang.blaze3d.platform.Window window = mc.getWindow();
+            window.setGuiScale(window.calculateScale(mc.options.guiScale, mc.isEnforceUnicode()));
+            scaleForced = false;
+        }
+    }
+
+    /** Our boxes go in just after Vault's background, under every part of the binder and its tooltips. */
+    @SubscribeEvent
+    public static void onBackground(ScreenEvent.BackgroundDrawnEvent event) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null && overlay == null) {
+            BinderLayout.render(event.getPoseStack(), screen);
+            BEST.render(event.getPoseStack(), screen, mouseX, mouseY);
+        }
+    }
+
     @SubscribeEvent
     public static void onDrawPre(ScreenEvent.DrawScreenEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        if (redrawing) {
+            // Our own redraw with the mouse moved away (below): let it through as it is.
+            return;
+        }
+        mouseX = event.getMouseX();
+        mouseY = event.getMouseY();
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen == null) {
+            return;
+        }
+        BEST.syncVaultDeck(screen);
+        if (overlay != null) {
             event.setCanceled(true);
+        } else if (BEST.hidesVaultAt(screen, mouseX, mouseY)) {
+            // The mouse is over something of ours drawn on top of Vault (a picked deck over its deck
+            // area, the list of inventory decks). Draw the screen as if the mouse were elsewhere, so
+            // Vault shows no highlight or tooltip under ours and has no slot under the mouse for keys.
+            event.setCanceled(true);
+            redrawing = true;
+            try {
+                net.minecraftforge.client.ForgeHooksClient.drawScreen(screen, event.getPoseStack(), -1000, -1000, Minecraft.getInstance().getFrameTime());
+            } catch (Throwable t) {
+                // Without that hook: draw it ourselves, then our part after it.
+                screen.render(event.getPoseStack(), -1000, -1000, Minecraft.getInstance().getFrameTime());
+                drawAfterVault(event.getPoseStack(), screen);
+            } finally {
+                redrawing = false;
+            }
         }
     }
 
@@ -82,63 +335,66 @@ public final class ClientHooks {
         if (screen == null) {
             return;
         }
-        PoseStack pose = event.getPoseStack();
         if (overlay != null) {
-            overlay.render(pose, screen, event.getMouseX(), event.getMouseY());
+            overlay.render(event.getPoseStack(), screen, event.getMouseX(), event.getMouseY());
             return;
         }
-        drawRequiredOutlines(pose, screen);
-        int x = screen.getGuiLeft() + BUTTON_X;
-        int y = screen.getGuiTop() + BUTTON_Y;
-        boolean hover = overButton(screen, event.getMouseX(), event.getMouseY());
-        GuiComponent.fill(pose, x, y, x + BUTTON_W, y + BUTTON_H, 0xFF000000);
-        GuiComponent.fill(pose, x + 1, y + 1, x + BUTTON_W - 1, y + BUTTON_H - 1, hover ? 0xFF7C6FB0 : 0xFF4A4A58);
+        drawAfterVault(event.getPoseStack(), screen);
+    }
+
+    /**
+     * Ours, drawn after Vault: a picked deck over its deck area and the list of
+     * inventory decks, the old panel's button, then whichever tooltip of ours
+     * the mouse is over. Uses the real mouse, even during the redraw above.
+     */
+    private static void drawAfterVault(PoseStack pose, AbstractContainerScreen<?> screen) {
+        if (BinderLayout.isPlaced(screen)) {
+            BEST.renderOver(pose, screen, mouseX, mouseY);
+        }
+        // The old panel's button: "All decks (dev)" in the JEI row once the binder is slid into the
+        // corner, else the old "Best" button beside the deck slot.
+        int[] button = buttonRect(screen);
+        int x = button[0];
+        int y = button[1];
+        boolean hover = overButton(screen, mouseX, mouseY);
+        boolean placed = BinderLayout.isPlaced(screen);
+        // Not placed: the window is too small for the layout at GUI scale 3, so Best is greyed out.
+        GuiComponent.fill(pose, x, y, x + button[2], y + button[3], placed ? 0xFF55566A : 0xFF3A3B46);
+        GuiComponent.fill(pose, x + 1, y + 1, x + button[2] - 1, y + button[3] - 1,
+            placed ? (hover ? 0xFF4A4E60 : 0xFF2B2B33) : 0xFF24252E);
         Minecraft mc = Minecraft.getInstance();
-        String label = "Best";
-        mc.font.draw(pose, label, x + (BUTTON_W - mc.font.width(label)) / 2.0F, y + 3, 0xFFFFFF);
+        String label = placed ? "All decks (dev)" : "Best";
+        mc.font.draw(pose, label, x + (button[2] - mc.font.width(label)) / 2.0F, y + (button[3] - 8) / 2.0F, placed ? 0x9A9AA2 : 0x6A6C74);
         if (hover) {
-            List<Component> lines = List.of(
-                new TextComponent("Find the best card layout"),
-                new TextComponent("§7Shows suggestions only; moves nothing."),
-                new TextComponent("§7Alt+click a card to require it in every layout"),
-                new TextComponent("§7(gold outline). " + RequiredCards.size() + " required now."));
-            screen.renderComponentTooltip(pose, lines, event.getMouseX(), event.getMouseY());
+            List<Component> lines;
+            if (placed) {
+                lines = List.of(new TextComponent("The old optimizer panel"),
+                    new TextComponent("§7Kept for comparing numbers. Escape comes back here."));
+            } else {
+                int[] need = BinderLayout.minimumPixels();
+                com.mojang.blaze3d.platform.Window window = mc.getWindow();
+                lines = List.of(new TextComponent("Best needs a bigger window"),
+                    new TextComponent("§7It is laid out for GUI scale 3, and needs a window of at least"),
+                    new TextComponent("§7" + need[0] + " x " + need[1] + " pixels for that (yours: " + window.getWidth() + " x "
+                        + window.getHeight() + "). Make the window bigger or go fullscreen."));
+            }
+            screen.renderComponentTooltip(pose, lines, mouseX, mouseY);
+        } else if (placed) {
+            BEST.renderTooltip(pose, screen, mouseX, mouseY);
         }
     }
 
-    /** A gold outline around every required card on screen, drawn above the items. */
-    private static void drawRequiredOutlines(PoseStack pose, AbstractContainerScreen<?> screen) {
-        pose.pushPose();
-        pose.translate(0.0, 0.0, 300.0);
-        for (Slot slot : screen.getMenu().slots) {
-            if (slot.isActive() && RequiredCards.isRequired(slot.getItem())) {
-                int x = screen.getGuiLeft() + slot.x;
-                int y = screen.getGuiTop() + slot.y;
-                GuiComponent.fill(pose, x - 1, y - 1, x + 17, y, REQUIRED_COLOUR);
-                GuiComponent.fill(pose, x - 1, y + 16, x + 17, y + 17, REQUIRED_COLOUR);
-                GuiComponent.fill(pose, x - 1, y, x, y + 16, REQUIRED_COLOUR);
-                GuiComponent.fill(pose, x + 16, y, x + 17, y + 16, REQUIRED_COLOUR);
-            }
+    /** Where the old panel's button is: {x, y, width, height}. */
+    private static int[] buttonRect(AbstractContainerScreen<?> screen) {
+        if (BinderLayout.isPlaced(screen)) {
+            return new int[]{BinderLayout.devX(screen), BinderLayout.devY(screen), BinderLayout.DEV_W, BinderLayout.DEV_H};
         }
-        pose.popPose();
-    }
-
-    /** The shown slot under the mouse, or null. */
-    private static Slot slotAt(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
-        for (Slot slot : screen.getMenu().slots) {
-            int x = screen.getGuiLeft() + slot.x;
-            int y = screen.getGuiTop() + slot.y;
-            if (slot.isActive() && mouseX >= x && mouseX < x + 16 && mouseY >= y && mouseY < y + 16) {
-                return slot;
-            }
-        }
-        return null;
+        return new int[]{screen.getGuiLeft() + BUTTON_X, screen.getGuiTop() + BUTTON_Y, BUTTON_W, BUTTON_H};
     }
 
     private static boolean overButton(AbstractContainerScreen<?> screen, double mouseX, double mouseY) {
-        int x = screen.getGuiLeft() + BUTTON_X;
-        int y = screen.getGuiTop() + BUTTON_Y;
-        return mouseX >= x && mouseX < x + BUTTON_W && mouseY >= y && mouseY < y + BUTTON_H;
+        int[] button = buttonRect(screen);
+        return mouseX >= button[0] && mouseX < button[0] + button[2] && mouseY >= button[1] && mouseY < button[1] + button[3];
     }
 
     @SubscribeEvent
@@ -152,52 +408,67 @@ public final class ClientHooks {
                 closeOverlay();
             }
             event.setCanceled(true);
+        } else if (event.getButton() == 0 && overButton(screen, event.getMouseX(), event.getMouseY()) && !BinderLayout.isPlaced(screen)) {
+            // Greyed out: the window is too small (see drawAfterVault). Ours, so Vault does not get the click.
+            event.setCanceled(true);
         } else if (event.getButton() == 0 && overButton(screen, event.getMouseX(), event.getMouseY())) {
             OptimizerOverlay.click();
+            BEST.close();
             overlay = new OptimizerOverlay(CACHE);
             overlay.start(screen.getMenu());
+            requestBinder();
+            requestCores();
             event.setCanceled(true);
-        } else if (event.getButton() == 0 && Screen.hasAltDown()) {
-            // Alt+click marks a card as required; the click never reaches the binder.
-            Slot slot = slotAt(screen, event.getMouseX(), event.getMouseY());
-            String id = slot == null ? null : RequiredCards.id(slot.getItem());
-            if (id != null) {
-                OptimizerOverlay.click();
-                RequiredCards.toggle(id);
-                event.setCanceled(true);
-            }
+        } else if (BinderLayout.isPlaced(screen) && event.getButton() == 0 ? BEST.mouseClicked(screen, event.getMouseX(), event.getMouseY())
+            : BEST.over(screen, event.getMouseX(), event.getMouseY())) {
+            // Ours. To Vault a click on our boxes is a click outside its window, which would drop a carried card.
+            event.setCanceled(true);
         }
     }
 
     @SubscribeEvent
     public static void onMouseReleased(ScreenEvent.MouseReleasedEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null && (overlay != null || BEST.over(screen, event.getMouseX(), event.getMouseY()))) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent
     public static void onMouseDrag(ScreenEvent.MouseDragEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen != null && (overlay != null || BEST.over(screen, event.getMouseX(), event.getMouseY()))) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent
     public static void onMouseScroll(ScreenEvent.MouseScrollEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        AbstractContainerScreen<?> screen = binder(event.getScreen());
+        if (screen == null) {
+            return;
+        }
+        if (overlay != null) {
             overlay.scroll(event.getScrollDelta(), event.getMouseX(), event.getMouseY());
+            event.setCanceled(true);
+        } else if (BEST.scroll(screen, event.getScrollDelta(), event.getMouseX(), event.getMouseY())) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent
     public static void onKeyPressed(ScreenEvent.KeyboardKeyPressedEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        if (binder(event.getScreen()) == null) {
+            return;
+        }
+        if (overlay != null) {
             // While a number is being typed, the overlay takes the keys (Escape cancels the edit).
             if (!overlay.keyPressed(event.getKeyCode()) && event.getKeyCode() == KEY_ESCAPE) {
                 closeOverlay();
             }
+            event.setCanceled(true);
+        } else if (BEST.keyPressed(event.getKeyCode())) {
+            // A weight or cap being typed in the stats list takes the keys; Escape cancels it, not the binder.
             event.setCanceled(true);
         }
     }
@@ -211,8 +482,13 @@ public final class ClientHooks {
 
     @SubscribeEvent
     public static void onCharTyped(ScreenEvent.KeyboardCharTypedEvent.Pre event) {
-        if (overlay != null && binder(event.getScreen()) != null) {
+        if (binder(event.getScreen()) == null) {
+            return;
+        }
+        if (overlay != null) {
             overlay.charTyped(event.getCodePoint());
+            event.setCanceled(true);
+        } else if (BEST.charTyped(event.getCodePoint())) {
             event.setCanceled(true);
         }
     }

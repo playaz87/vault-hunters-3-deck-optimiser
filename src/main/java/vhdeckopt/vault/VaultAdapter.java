@@ -6,12 +6,13 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import iskallia.vault.container.CardBinderContainer;
 import iskallia.vault.container.inventory.CardDeckContainer;
+import iskallia.vault.core.vault.VaultUtils;
+import iskallia.vault.integration.IntegrationCurios;
 import iskallia.vault.core.card.Card;
 import iskallia.vault.core.card.CardDeck;
 import iskallia.vault.core.card.CardEntry;
 import iskallia.vault.core.card.CardPos;
 import iskallia.vault.core.card.modifier.card.CardModifier;
-import iskallia.vault.core.card.modifier.card.GreedCardModifier;
 import iskallia.vault.core.card.modifier.deck.BountyDeckModifier;
 import iskallia.vault.core.card.modifier.deck.DeckModifier;
 import iskallia.vault.core.card.modifier.deck.ISlotModifier;
@@ -19,9 +20,14 @@ import iskallia.vault.core.random.JavaRandom;
 import iskallia.vault.gear.attribute.VaultGearAttribute;
 import iskallia.vault.gear.attribute.VaultGearAttributeInstance;
 import iskallia.vault.gear.attribute.VaultGearModifier;
+import iskallia.vault.gear.attribute.type.VaultGearAttributeTypeMerger;
+import iskallia.vault.init.ModGearAttributes;
 import iskallia.vault.item.CardDeckItem;
 import iskallia.vault.item.CardItem;
 import iskallia.vault.item.DeckSocketItem;
+import iskallia.vault.snapshot.AttributeSnapshot;
+import iskallia.vault.snapshot.AttributeSnapshotHelper;
+import iskallia.vault.util.calc.AttributeLimitHelper;
 import java.io.Reader;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
@@ -32,6 +38,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,8 +46,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.items.CapabilityItemHandler;
+import net.minecraftforge.items.IItemHandler;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.TextComponent;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
@@ -53,7 +66,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.fml.loading.FMLPaths;
 import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.SlotResult;
-import vhdeckopt.Weights;
 
 /**
  * The only class that touches the Vault mod (iskallia.vault.*). Its internals
@@ -62,6 +74,10 @@ import vhdeckopt.Weights;
  * Built against the_vault 1.18.2-21.6.1-remastered.6956. What it relies on:
  *  - CardBinderContainer: slots, CardSlot.getContainerIndex(), CardDeckInputSlot,
  *    getCurrentPage(), getTotalPages()
+ *  - AttributeLimitHelper.get*Limit(entity) and AttributeSnapshotHelper
+ *    .getSnapshot(entity).getAttributeValue(attribute, floatSum()), for the
+ *    automatic caps (ModGearAttributes COOLDOWN_REDUCTION, BLOCK, RESISTANCE,
+ *    DURABILITY_WEAR_REDUCTION, AREA_OF_EFFECT, LUCKY_HIT_CHANCE)
  *  - CardDeckItem.getCardDeck(stack); an equipped deck is found through Curios
  *  - CardItem.getCard(stack) / create(card), card NBT under the stack's "data" tag
  *  - CardDeck: getSlots, getCards, getCard, setCard, getSnapshotAttributes; new CardPos(x, y[, "Arcane"])
@@ -77,12 +93,16 @@ import vhdeckopt.Weights;
  *    getModifiersOfType; DeckModifier.isBetter; CardDeckItem.setCardDeck.
  *    The socketing rule copies DeckSocketAnvilRecipe.onCraft. Cores implementing
  *    ISlotModifier roll their slots when socketed.
- *  - BountyDeckModifier.test(deck): whether the layout meets a Bounty core's condition
+ *  - BountyDeckModifier.writeNbt() "resourcesNeeded": the resource cards a
+ *    Bounty core needs; the game counts cards whose entries have the
+ *    "Resource" group (Card.hasGroup)
  *  - CardDeck.addText(lines, lines.size(), flag, tick): the deck tooltip, as
  *    CardDeckItem.appendHoverText calls it
  */
 public final class VaultAdapter {
     private static final String ARCANE = "Arcane";
+    /** The card group a Bounty core counts. */
+    private static final String RESOURCE = "Resource";
 
     private VaultAdapter() {
     }
@@ -117,6 +137,110 @@ public final class VaultAdapter {
         return ((CardBinderContainer) menu).getTotalPages();
     }
 
+    /**
+     * SERVER SIDE. Every card in the storage of the binder the player has
+     * open, with its storage index, or null if that binder is no longer open.
+     */
+    public static List<Seen> binderCards(ServerPlayer player, int containerId) {
+        if (!(player.containerMenu instanceof CardBinderContainer menu) || menu.containerId != containerId || !menu.stillValid(player)) {
+            return null;
+        }
+        Container storage = binderStorage(menu);
+        List<Seen> out = new ArrayList<>();
+        if (storage == null) {
+            return out;
+        }
+        for (int i = 0; i < storage.getContainerSize(); i++) {
+            ItemStack stack = storage.getItem(i);
+            if (isCard(stack)) {
+                out.add(new Seen(i, stack.copy()));
+            }
+        }
+        return out;
+    }
+
+    /** The deck cores found in one chest beside the binder, and where that chest is. */
+    public record ChestCores(String where, List<ItemStack> cores) {
+    }
+
+    /**
+     * SERVER SIDE. Looks at the 26 blocks around the open binder (the 3x3x3
+     * cube it sits in the middle of), layer by layer from the bottom, for
+     * storage holding a deck core. Stops at the first such storage and returns
+     * its cores. Null if the binder is no longer open or no storage nearby
+     * holds a core. Read-only: nothing is moved.
+     */
+    public static ChestCores chestCores(ServerPlayer player, int containerId) {
+        if (!(player.containerMenu instanceof CardBinderContainer menu) || menu.containerId != containerId || !menu.stillValid(player)) {
+            return null;
+        }
+        if (!(binderStorage(menu) instanceof BlockEntity binder) || binder.getLevel() == null) {
+            return null;
+        }
+        Level level = binder.getLevel();
+        BlockPos centre = binder.getBlockPos();
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    BlockEntity entity = level.getBlockEntity(centre.offset(dx, dy, dz));
+                    List<ItemStack> cores = entity == null ? List.of() : coresIn(entity);
+                    if (!cores.isEmpty()) {
+                        return new ChestCores(side(dx, dy, dz), cores);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The deck cores in a block's storage, through Forge's item storage (vanilla and most modded storage), else as a plain container. */
+    private static List<ItemStack> coresIn(BlockEntity entity) {
+        List<ItemStack> stacks = new ArrayList<>();
+        IItemHandler handler = entity.getCapability(CapabilityItemHandler.ITEM_HANDLER_CAPABILITY, null).resolve().orElse(null);
+        if (handler != null) {
+            for (int i = 0; i < handler.getSlots(); i++) {
+                stacks.add(handler.getStackInSlot(i));
+            }
+        } else if (entity instanceof Container container) {
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                stacks.add(container.getItem(i));
+            }
+        }
+        List<ItemStack> cores = new ArrayList<>();
+        for (ItemStack stack : stacks) {
+            if (isCore(stack)) {
+                cores.add(stack.copy());
+            }
+        }
+        return cores;
+    }
+
+    /** Where a block sits relative to the binder, in words: "below, to the north", "beside the binder". */
+    private static String side(int dx, int dy, int dz) {
+        List<String> parts = new ArrayList<>();
+        if (dy != 0) {
+            parts.add(dy > 0 ? "above" : "below");
+        }
+        String compass = (dz < 0 ? "north" : dz > 0 ? "south" : "") + (dx < 0 ? (dz != 0 ? "-west" : "west") : dx > 0 ? (dz != 0 ? "-east" : "east") : "");
+        if (!compass.isEmpty()) {
+            parts.add("to the " + compass);
+        }
+        return "the chest " + String.join(", ", parts) + " of the binder";
+    }
+
+    /** The binder's card storage (every page, not just the one on screen), or null. */
+    private static Container binderStorage(CardBinderContainer menu) {
+        for (Slot slot : menu.slots) {
+            if (slot instanceof CardBinderContainer.CardSlot) {
+                return slot.container;
+            }
+        }
+        return null;
+    }
+
     /** A card the player could use, and where it was seen. */
     public record Sourced(ItemStack stack, String source) {
     }
@@ -132,9 +256,17 @@ public final class VaultAdapter {
      * @param core   the trial core's name, or null when no core is being tried
      * @param coreRollsSlots true when the core picks its slots at random when
      *               socketed, so the real result can differ from the trial
+     * @param type   the deck type's id in decks.json ("starter", "merchant"), or "" if unknown
+     * @param icon   the deck item to draw for it: the deck itself, or its type's deck for a preview
+     * @param where  where the deck is, for Apply: WHERE_BINDER, WHERE_CURIO, its inventory slot (0 up),
+     *               or WHERE_NOWHERE for previews and core trials
+     * @param cores  for a preview: the cores socketed into it (picked in Best); empty otherwise
+     * @param sockets    for a preview: the most sockets a deck of its type can have, from decks.json; -1 otherwise
+     * @param socketsMin for a preview: the fewest (a crafted deck rolls between the two); -1 otherwise
      */
     public record DeckChoice(String label, ItemStack stack, String[] layout, boolean inBinder,
-                             ItemStack source, String core, boolean coreRollsSlots) {
+                             ItemStack source, String core, boolean coreRollsSlots, String type, ItemStack icon, int where,
+                             List<ItemStack> cores, int sockets, int socketsMin) {
         public boolean isPreview() {
             return this.layout != null;
         }
@@ -145,43 +277,126 @@ public final class VaultAdapter {
         }
     }
 
+    /** Where a deck is, for Apply: the binder's deck slot, the Curio slot, or (0 and up) an inventory slot. */
+    public static final int WHERE_BINDER = -1;
+    public static final int WHERE_CURIO = -2;
+    /** Not a deck you have: a preview or a core trial. */
+    public static final int WHERE_NOWHERE = Integer.MIN_VALUE;
+
+    /** The deck in the binder's deck slot, or ItemStack.EMPTY. */
+    public static ItemStack binderDeck(AbstractContainerMenu menu) {
+        for (Slot slot : menu.slots) {
+            if (slot instanceof CardBinderContainer.CardDeckInputSlot && isDeck(slot.getItem())) {
+                return slot.getItem();
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
     /**
      * Real decks first (binder slot, equipped, inventory), each followed by a
      * trial of every core in the inventory it could take, then every deck type
      * in the pack config.
      */
     public static List<DeckChoice> deckChoices(AbstractContainerMenu menu, Player player) {
+        return deckChoices(menu, player, List.of());
+    }
+
+    /**
+     * As above, also trying these cores (from the chest beside the binder).
+     * A core matching one in the inventory is tried once, as the inventory's.
+     */
+    public static List<DeckChoice> deckChoices(AbstractContainerMenu menu, Player player, List<ItemStack> chestCores) {
         List<DeckChoice> real = new ArrayList<>();
         for (Slot slot : menu.slots) {
             if (slot instanceof CardBinderContainer.CardDeckInputSlot && isDeck(slot.getItem())) {
-                real.add(real("In binder", slot.getItem(), true));
+                real.add(real("In binder", slot.getItem(), true, WHERE_BINDER));
             }
         }
         List<ItemStack> cores = new ArrayList<>();
         if (player != null) {
             ItemStack equipped = equippedDeck(player);
             if (isDeck(equipped)) {
-                real.add(real("Equipped", equipped, false));
+                real.add(real("Equipped", equipped, false, WHERE_CURIO));
             }
-            for (ItemStack stack : player.getInventory().items) {
-                if (isDeck(stack)) {
-                    real.add(real("Inventory", stack, false));
+            List<ItemStack> items = player.getInventory().items;
+            for (int i = 0; i < items.size(); i++) {
+                if (isDeck(items.get(i))) {
+                    real.add(real("Inventory", items.get(i), false, i));
                 }
             }
             cores = cores(player.getInventory().items);
         }
+        int carried = cores.size();
+        List<ItemStack> all = new ArrayList<>(cores);
+        all.addAll(chestCores);
+        cores = cores(all);
+        Set<ItemStack> fromChest = Collections.newSetFromMap(new IdentityHashMap<>());
+        fromChest.addAll(cores.subList(Math.min(carried, cores.size()), cores.size()));
         List<DeckChoice> choices = new ArrayList<>();
         for (DeckChoice deck : real) {
             choices.add(deck);
             for (ItemStack core : cores) {
-                DeckChoice trial = coreTrial(deck, core);
+                DeckChoice trial = coreTrial(deck, core, fromChest.contains(core));
                 if (trial != null) {
                     choices.add(trial);
                 }
             }
         }
-        choices.addAll(configDecks());
+        Set<String> owned = new HashSet<>();
+        for (DeckChoice deck : real) {
+            owned.add(deck.type());
+        }
+        choices.addAll(configDecks(owned));
         return choices;
+    }
+
+    /**
+     * Every deck you have, by place, live (not copies): the binder slot's, the
+     * Curio slot's, then one entry per inventory slot (EMPTY where there is no
+     * deck). Client side; for noticing when a deck is moved, added or taken away.
+     */
+    public static List<ItemStack> yourDecks(AbstractContainerMenu menu, Player player) {
+        List<ItemStack> out = new ArrayList<>();
+        out.add(binderDeck(menu));
+        if (player != null) {
+            ItemStack equipped = equippedDeck(player);
+            out.add(isDeck(equipped) ? equipped : ItemStack.EMPTY);
+            for (ItemStack stack : player.getInventory().items) {
+                out.add(isDeck(stack) ? stack : ItemStack.EMPTY);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * What a deck is, whatever its NBT looks like: its type, sockets, the card
+     * in each slot (keyed as the search keys cards) and its cores. Vault
+     * rewrites a deck's NBT each time it goes into the binder's slot, so two
+     * stacks of the same deck need not match; their signatures do. "" for no deck.
+     */
+    public static String deckSignature(ItemStack stack) {
+        if (!isDeck(stack)) {
+            return "";
+        }
+        CardDeck deck = CardDeckItem.getCardDeck(stack).orElse(null);
+        if (deck == null) {
+            return "unreadable deck";
+        }
+        StringBuilder out = new StringBuilder(deckType(stack)).append('#').append(deck.getSocketCount());
+        List<CardPos> slots = new ArrayList<>(deck.getSlots());
+        slots.sort(Comparator.<CardPos>comparingInt(pos -> pos.y).thenComparingInt(pos -> pos.x));
+        for (CardPos pos : slots) {
+            out.append(';').append(pos.x).append(',').append(pos.y);
+            Card card = deck.getCard(pos).orElse(null);
+            if (card != null && !card.getEntries().isEmpty()) {
+                out.append('=').append(cardKey(CardItem.create(card)));
+            }
+        }
+        for (DeckModifier<?> modifier : deck.getModifiers()) {
+            out.append('|').append(modifier.writeNbt().map(String::valueOf).orElse(String.valueOf(modifier.getId())));
+        }
+        return out.toString();
     }
 
     private static boolean isDeck(ItemStack stack) {
@@ -189,16 +404,135 @@ public final class VaultAdapter {
             && CardDeckItem.getCardDeck(stack).map(deck -> !deck.getSlots().isEmpty()).orElse(false);
     }
 
-    private static DeckChoice real(String where, ItemStack stack, boolean inBinder) {
+    private static DeckChoice real(String where, ItemStack stack, boolean inBinder, int slot) {
         ItemStack copy = stack.copy();
-        return new DeckChoice(where + ": " + stack.getHoverName().getString(), copy, null, inBinder, copy, null, false);
+        return new DeckChoice(where + ": " + stack.getHoverName().getString(), copy, null, inBinder, copy, null, false,
+            deckType(stack), copy, slot, List.of(), -1, -1);
+    }
+
+    /** A core tried in a deck: the trial deck, the core itself, and whether it came from the chest. */
+    public record CoreTrial(DeckChoice trial, ItemStack core, boolean fromChest) {
+    }
+
+    /** A stat core you carry or keep in the chest by the binder: the item, where it is, and its kind (the game's id). */
+    public record StatCore(ItemStack core, boolean fromChest, String kind) {
+    }
+
+    /**
+     * The stat cores you carry and those in the chest by the binder: stat
+     * cores only (not Bounty or the other resource cores, nor dummy ones), one
+     * of each kind (the game's own idea of the same core: the same id),
+     * keeping the better roll by the game's own test. Client side.
+     */
+    public static List<StatCore> statCores(Player player, List<ItemStack> chestCores) {
+        List<ItemStack> candidates = new ArrayList<>();
+        Set<ItemStack> fromChest = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (player != null) {
+            candidates.addAll(player.getInventory().items);
+        }
+        for (ItemStack core : chestCores) {
+            candidates.add(core);
+            fromChest.add(core);
+        }
+        Map<String, ItemStack> best = new LinkedHashMap<>();
+        Map<String, DeckModifier<?>> bestModifier = new HashMap<>();
+        for (ItemStack stack : candidates) {
+            if (!isCore(stack)) {
+                continue;
+            }
+            DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(stack).orElse(null);
+            if (modifier == null || !isStatCore(modifier)) {
+                continue;
+            }
+            String id = String.valueOf(modifier.getId());
+            DeckModifier<?> kept = bestModifier.get(id);
+            if (kept == null || modifier.isBetter(kept)) {
+                best.put(id, stack);
+                bestModifier.put(id, modifier);
+            }
+        }
+        List<StatCore> out = new ArrayList<>();
+        best.forEach((id, stack) -> out.add(new StatCore(stack.copy(), fromChest.contains(stack), id)));
+        return out;
+    }
+
+    /** A core's kind: the game's id for it (two cores of a kind cannot share a deck). Null if not a core. */
+    public static String coreKind(ItemStack stack) {
+        if (!isCore(stack)) {
+            return null;
+        }
+        DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(stack).orElse(null);
+        return modifier == null ? null : String.valueOf(modifier.getId());
+    }
+
+    /** Whether socketing this core picks its slots at random (so a real deck may differ from the preview). */
+    public static boolean coreRollsSlots(ItemStack stack) {
+        DeckModifier<?> modifier = isCore(stack) ? DeckSocketItem.getDeckModifier(stack).orElse(null) : null;
+        return modifier instanceof ISlotModifier;
+    }
+
+    /**
+     * A deck type (a preview) with these cores socketed: what you would get by
+     * crafting it and socketing them. Up to its most sockets; the caller keeps
+     * to one core of each kind.
+     */
+    public static DeckChoice withCores(DeckChoice type, List<ItemStack> cores) {
+        if (!type.isPreview() || cores.isEmpty()) {
+            return type;
+        }
+        List<ItemStack> copies = new ArrayList<>();
+        StringBuilder names = new StringBuilder();
+        boolean rolls = false;
+        for (ItemStack core : cores) {
+            copies.add(core.copy());
+            names.append(" + ").append(core.getHoverName().getString());
+            rolls |= coreRollsSlots(core);
+        }
+        String label = type.label();
+        int bracket = label.lastIndexOf(" (");
+        String head = bracket > 0 ? label.substring(0, bracket) : label;
+        String tail = bracket > 0 ? label.substring(bracket) : "";
+        return new DeckChoice(head + names + tail, ItemStack.EMPTY, type.layout(), false, ItemStack.EMPTY, null, rolls,
+            type.type(), type.icon(), WHERE_NOWHERE, List.copyOf(copies), type.sockets(), type.socketsMin());
+    }
+
+    /**
+     * Stat cores tried in one deck, for the Best column: the cores in your
+     * inventory and those found in the chest by the binder, stat cores only
+     * (not Bounty or the other resource cores, nor dummy ones), one of each
+     * kind (the game's own idea of the same core: the same id), keeping the
+     * better roll by the game's own test. Only cores the deck can take: a
+     * free socket, or better than the matching core it has. Client side.
+     */
+    public static List<CoreTrial> statCoreTrials(DeckChoice deck, Player player, List<ItemStack> chestCores) {
+        List<CoreTrial> out = new ArrayList<>();
+        for (StatCore core : statCores(player, chestCores)) {
+            DeckChoice trial = coreTrial(deck, core.core(), core.fromChest());
+            if (trial != null) {
+                out.add(new CoreTrial(trial, core.core(), core.fromChest()));
+            }
+        }
+        return out;
+    }
+
+    /** A core that changes card stats: not Bounty or the other resource cores, nor a dummy. */
+    private static boolean isStatCore(DeckModifier<?> modifier) {
+        return !(modifier instanceof BountyDeckModifier)
+            && !(modifier instanceof iskallia.vault.core.card.modifier.deck.ResourceDoubleDeckModifier)
+            && !(modifier instanceof iskallia.vault.core.card.modifier.deck.ResourceRequirementDeckModifier)
+            && !(modifier instanceof iskallia.vault.core.card.modifier.deck.DummyDeckModifier);
+    }
+
+    /** A deck core: a the_vault:deck_socket item holding a modifier. */
+    private static boolean isCore(ItemStack stack) {
+        return !stack.isEmpty() && stack.getItem() instanceof DeckSocketItem && DeckSocketItem.getDeckModifier(stack).isPresent();
     }
 
     /** The distinct deck cores (the_vault:deck_socket items holding a modifier) among these stacks. */
     private static List<ItemStack> cores(List<ItemStack> stacks) {
         Map<String, ItemStack> distinct = new LinkedHashMap<>();
         for (ItemStack stack : stacks) {
-            if (!stack.isEmpty() && stack.getItem() instanceof DeckSocketItem && DeckSocketItem.getDeckModifier(stack).isPresent()) {
+            if (isCore(stack)) {
                 distinct.putIfAbsent(String.valueOf(stack.getTag()), stack);
             }
         }
@@ -211,7 +545,7 @@ public final class VaultAdapter {
      * the deck must be better than it and replaces it; any other core needs a
      * free socket.
      */
-    private static DeckChoice coreTrial(DeckChoice deck, ItemStack core) {
+    private static DeckChoice coreTrial(DeckChoice deck, ItemStack core, boolean fromChest) {
         try {
             DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
             ItemStack copy = deck.stack().copy();
@@ -228,7 +562,116 @@ public final class VaultAdapter {
             cards.addModifier(modifier, JavaRandom.ofNanoTime());
             CardDeckItem.setCardDeck(copy, cards);
             String name = core.getHoverName().getString();
-            return new DeckChoice(deck.label() + " + " + name, copy, null, false, deck.source(), name, modifier instanceof ISlotModifier);
+            return new DeckChoice(deck.label() + " + " + name + (fromChest ? " (chest)" : ""), copy, null, false, deck.source(), name,
+                modifier instanceof ISlotModifier, deck.type(), deck.icon(), WHERE_NOWHERE, List.of(), -1, -1);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * What you could socket into a deck you have, by Vault's rules: up to its
+     * free sockets of cores of kinds it does not have yet, plus upgrades (a
+     * better roll of a kind it has, which replaces it and needs no socket).
+     * Every such plan, one core or more, from the stat cores given (one of
+     * each kind). Each plan lists its cores in socketing order. {free, used,
+     * sockets} go into counts if it is not null.
+     */
+    public static List<List<ItemStack>> corePlans(DeckChoice deck, List<StatCore> cores, int[] counts) {
+        List<List<ItemStack>> out = new ArrayList<>();
+        CardDeck cards = deck.stack().isEmpty() ? null : CardDeckItem.getCardDeck(deck.stack()).orElse(null);
+        if (cards == null) {
+            return out;
+        }
+        int used = cards.getModifiers().size();
+        int free = Math.max(0, cards.getSocketCount() - used);
+        if (counts != null && counts.length >= 3) {
+            counts[0] = free;
+            counts[1] = used;
+            counts[2] = cards.getSocketCount();
+        }
+        List<ItemStack> adds = new ArrayList<>();
+        List<ItemStack> upgrades = new ArrayList<>();
+        for (StatCore core : cores) {
+            DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core.core()).orElse(null);
+            if (modifier == null) {
+                continue;
+            }
+            DeckModifier<?> matching = cards.getMatchingModifier(modifier).orElse(null);
+            if (matching == null) {
+                adds.add(core.core());
+            } else if (modifier.isBetter(matching)) {
+                upgrades.add(core.core());
+            }
+        }
+        // Every subset of the adds that fits, with every subset of the upgrades; never empty.
+        List<List<ItemStack>> addSets = subsets(adds, free);
+        List<List<ItemStack>> upgradeSets = subsets(upgrades, upgrades.size());
+        for (List<ItemStack> a : addSets) {
+            for (List<ItemStack> u : upgradeSets) {
+                if (a.isEmpty() && u.isEmpty()) {
+                    continue;
+                }
+                List<ItemStack> plan = new ArrayList<>(a);
+                plan.addAll(u);
+                out.add(plan);
+            }
+        }
+        return out;
+    }
+
+    /** Every subset of items with at most most of them, the empty one included. */
+    private static List<List<ItemStack>> subsets(List<ItemStack> items, int most) {
+        List<List<ItemStack>> out = new ArrayList<>();
+        out.add(List.of());
+        for (ItemStack item : items) {
+            int size = out.size();
+            for (int i = 0; i < size; i++) {
+                if (out.get(i).size() < most) {
+                    List<ItemStack> bigger = new ArrayList<>(out.get(i));
+                    bigger.add(item);
+                    out.add(bigger);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * A deck you have with these cores socketed into a copy of it, one after
+     * another by the anvil's rule (see coreTrial), or null if one would not go
+     * in. A trial like coreTrial's, for several cores.
+     */
+    public static DeckChoice corePlan(DeckChoice deck, List<ItemStack> cores) {
+        if (cores.size() == 1) {
+            return coreTrial(deck, cores.get(0), false);
+        }
+        try {
+            ItemStack copy = deck.stack().copy();
+            CardDeck cards = CardDeckItem.getCardDeck(copy).orElse(null);
+            if (cards == null) {
+                return null;
+            }
+            StringBuilder names = new StringBuilder();
+            boolean rolls = false;
+            for (ItemStack core : cores) {
+                DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+                if (modifier == null) {
+                    return null;
+                }
+                DeckModifier<?> matching = cards.getMatchingModifier(modifier).orElse(null);
+                boolean fits = matching == null ? cards.getModifiers().size() < cards.getSocketCount() : modifier.isBetter(matching);
+                if (!fits) {
+                    return null;
+                }
+                // Rolled once here, so every evaluator scores the same plan deck.
+                cards.addModifier(modifier, JavaRandom.ofNanoTime());
+                rolls |= modifier instanceof ISlotModifier;
+                names.append(names.length() == 0 ? "" : " + ").append(core.getHoverName().getString());
+            }
+            CardDeckItem.setCardDeck(copy, cards);
+            return new DeckChoice(deck.label() + " + " + names, copy, null, false, deck.source(), names.toString(),
+                rolls, deck.type(), deck.icon(), WHERE_NOWHERE, List.of(), -1, -1);
         } catch (RuntimeException e) {
             return null;
         }
@@ -237,16 +680,35 @@ public final class VaultAdapter {
     /**
      * Deck shapes from config/the_vault/card/decks.json: rows of characters where
      * 'O' is a slot and 'A' an arcane slot. Types whose layouts all have weight 0
-     * cannot be obtained and are skipped. This is the client's copy of the file.
+     * cannot be obtained and are skipped, and so are types you have not
+     * unlocked (see deckTypes). This is the client's copy of the file.
      */
-    private static List<DeckChoice> configDecks() {
+    private static List<DeckChoice> configDecks(Set<String> owned) {
         List<DeckChoice> out = new ArrayList<>();
+        Map<String, DeckType> types = deckTypes(owned);
         Path file = FMLPaths.CONFIGDIR.get().resolve("the_vault").resolve("card").resolve("decks.json");
         try (Reader reader = Files.newBufferedReader(file)) {
             JsonObject values = JsonParser.parseReader(reader).getAsJsonObject().getAsJsonObject("values");
             for (Map.Entry<String, JsonElement> type : values.entrySet()) {
+                DeckType deckType = types.get(type.getKey());
+                if (deckType == null || deckType.locked()) {
+                    continue;
+                }
                 JsonObject entry = type.getValue().getAsJsonObject();
                 String name = entry.has("name") ? entry.get("name").getAsString() : type.getKey();
+                // Sockets: a number, or a range ({"min":1,"max":3}) a crafted deck rolls in.
+                int socketsMin = 0;
+                int sockets = 0;
+                if (entry.has("socketCount")) {
+                    JsonElement count = entry.get("socketCount");
+                    if (count.isJsonObject()) {
+                        JsonObject range = count.getAsJsonObject();
+                        socketsMin = range.has("min") ? range.get("min").getAsInt() : 0;
+                        sockets = range.has("max") ? range.get("max").getAsInt() : socketsMin;
+                    } else if (count.isJsonPrimitive()) {
+                        socketsMin = sockets = count.getAsInt();
+                    }
+                }
                 JsonArray layouts = entry.getAsJsonArray("layout");
                 int number = 0;
                 for (JsonElement element : layouts) {
@@ -267,7 +729,7 @@ public final class VaultAdapter {
                     if (slots > 0) {
                         String variant = layouts.size() > 1 ? " #" + number : "";
                         out.add(new DeckChoice("Preview: " + name + variant + " (" + slots + " slots, empty)", ItemStack.EMPTY, lines, false,
-                            ItemStack.EMPTY, null, false));
+                            ItemStack.EMPTY, null, false, type.getKey(), deckType.icon(), WHERE_NOWHERE, List.of(), sockets, socketsMin));
                     }
                 }
             }
@@ -275,6 +737,115 @@ public final class VaultAdapter {
             // No readable deck config: only real decks are offered.
         }
         return out;
+    }
+
+    /**
+     * A deck type from decks.json: its id, name, an icon (a deck of that type),
+     * whether you have unlocked it, and what unlocks it.
+     *
+     * @param unlock    the recipe's discovery task, as the game names it ("Gold spent in Vendoors"), or null
+     * @param craftable false for a type with no recipe (a drop or reward, like Cactus)
+     */
+    public record DeckType(String id, String name, ItemStack icon, boolean locked, String unlock, boolean craftable) {
+    }
+
+    /**
+     * Every deck type in decks.json that has a layout you can get, in the
+     * file's order. A craftable type is locked while its recipe's discovery
+     * task is not done (read from the game's own client data). A type with no
+     * recipe is locked until you own a deck of it (owned: the types of your
+     * decks in the binder, equipped or in your inventory). Client side.
+     */
+    public static Map<String, DeckType> deckTypes(Set<String> owned) {
+        Map<String, DeckType> out = new LinkedHashMap<>();
+        Map<String, iskallia.vault.config.entry.recipe.ConfigDeckRecipe> recipes = new HashMap<>();
+        Map<String, ItemStack> icons = new HashMap<>();
+        try {
+            for (iskallia.vault.config.entry.recipe.ConfigDeckRecipe recipe : iskallia.vault.init.ModConfigs.DECK_CRAFTING_RECIPES.getConfigRecipes()) {
+                ItemStack output = recipe.makeRecipe().getOutput();
+                String id = deckType(output);
+                if (!id.isEmpty()) {
+                    recipes.put(id, recipe);
+                    icons.put(id, output.copy());
+                }
+            }
+        } catch (Throwable t) {
+            // No recipe config here: every type counts as a reward deck.
+        }
+        Path file = FMLPaths.CONFIGDIR.get().resolve("the_vault").resolve("card").resolve("decks.json");
+        try (Reader reader = Files.newBufferedReader(file)) {
+            JsonObject values = JsonParser.parseReader(reader).getAsJsonObject().getAsJsonObject("values");
+            for (Map.Entry<String, JsonElement> type : values.entrySet()) {
+                JsonObject entry = type.getValue().getAsJsonObject();
+                boolean obtainable = false;
+                for (JsonElement layout : entry.getAsJsonArray("layout")) {
+                    JsonObject object = layout.getAsJsonObject();
+                    obtainable |= !object.has("weight") || object.get("weight").getAsDouble() > 0.0;
+                }
+                if (!obtainable) {
+                    continue;
+                }
+                String id = type.getKey();
+                String name = entry.has("name") ? entry.get("name").getAsString() : id;
+                boolean locked;
+                String unlock = null;
+                iskallia.vault.config.entry.recipe.ConfigDeckRecipe recipe = recipes.get(id);
+                if (recipe == null) {
+                    locked = !owned.contains(id);
+                } else {
+                    try {
+                        locked = recipe.getDiscoveryTask() != null
+                            && !iskallia.vault.client.data.ClientDiscoveredEntriesData.DeckRecipes.hasDiscovered(recipe.getId());
+                        unlock = recipe.getDiscoveryTask() == null ? null : taskTitle(recipe);
+                    } catch (Throwable t) {
+                        locked = false;
+                    }
+                }
+                ItemStack icon = icons.get(id);
+                if (icon == null) {
+                    // A deck item with its type set draws that type's model; with none it cycles through them all.
+                    try {
+                        icon = new ItemStack(iskallia.vault.init.ModItems.CARD_DECK);
+                        CardDeckItem.setId(icon, id);
+                    } catch (Throwable t) {
+                        icon = ItemStack.EMPTY;
+                    }
+                }
+                out.put(id, new DeckType(id, name, icon, locked, unlock, recipe != null));
+            }
+        } catch (Exception e) {
+            // No readable deck config: no deck types.
+        }
+        return out;
+    }
+
+    /** The discovery task's title from the pack's recipes/deck_recipes.json ("Gold spent in Vendoors"), or null. */
+    private static String taskTitle(iskallia.vault.config.entry.recipe.ConfigDeckRecipe recipe) {
+        Path file = FMLPaths.CONFIGDIR.get().resolve("the_vault").resolve("recipes").resolve("deck_recipes.json");
+        if (!Files.exists(file)) {
+            return null;
+        }
+        try (Reader reader = Files.newBufferedReader(file)) {
+            for (JsonElement element : JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("deckRecipes")) {
+                JsonObject entry = element.getAsJsonObject();
+                if (recipe.getId().toString().equals(entry.get("id").getAsString()) && entry.has("discoveryTask")) {
+                    return entry.getAsJsonObject("discoveryTask").getAsJsonObject("renderer").getAsJsonObject("title").get("text").getAsString();
+                }
+            }
+        } catch (Exception e) {
+            // No title to show.
+        }
+        return null;
+    }
+
+    /** A deck item's type id ("starter"), or "" if it has none. */
+    private static String deckType(ItemStack stack) {
+        try {
+            String id = CardDeckItem.getId(stack);
+            return id == null ? "" : id;
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     private static CardDeck buildDeck(DeckChoice choice) {
@@ -292,15 +863,29 @@ public final class VaultAdapter {
                 }
             }
         }
+        if (choice.sockets() > 0) {
+            deck.setSocketCount(choice.sockets());
+        }
+        // The cores picked for it, each a fresh copy. A core that picks its slots rolls them from
+        // a seed fixed by the deck's name, so every copy of this deck (one per search thread) is the same.
+        long seed = choice.label().hashCode();
+        for (ItemStack core : choice.cores()) {
+            DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+            if (modifier != null) {
+                deck.addModifier(modifier, JavaRandom.ofScrambled(seed++));
+            }
+        }
         return deck;
     }
 
     /**
      * Copies everything needed out of the live game objects. Call on the client
-     * thread. The cards inside every other real deck in "all" are offered as
-     * spare cards too. Returns null when the chosen deck cannot be read.
+     * thread. With useOtherDecks, the cards inside every other real deck in
+     * "all" are offered as spare cards too (marked as borrowed: Apply cannot
+     * take cards out of another deck). Returns null when the chosen deck
+     * cannot be read.
      */
-    public static DeckProblem capture(DeckChoice choice, List<DeckChoice> all, List<Sourced> spareCards) {
+    public static DeckProblem capture(DeckChoice choice, List<DeckChoice> all, List<Sourced> spareCards, boolean useOtherDecks) {
         CardDeck live = buildDeck(choice);
         if (live == null || live.getSlots().isEmpty()) {
             return null;
@@ -319,8 +904,10 @@ public final class VaultAdapter {
             current[slot] = card == null || card.getEntries().isEmpty() ? -1 : problem.addCard(CardItem.create(card), "This deck");
         }
         problem.current = current;
-        problem.hasCoreConditions = !live.getModifiersOfType(BountyDeckModifier.class).isEmpty();
-        for (DeckChoice other : all) {
+        for (BountyDeckModifier bounty : live.getModifiersOfType(BountyDeckModifier.class)) {
+            problem.resourceMinimum = Math.max(problem.resourceMinimum, resourcesNeeded(bounty));
+        }
+        for (DeckChoice other : useOtherDecks ? all : List.<DeckChoice>of()) {
             // Core trials are copies of a real deck: their cards are that deck's cards, counted once.
             if (other.isPreview() || other.isCoreTrial() || other.source() == choice.source()) {
                 continue;
@@ -329,7 +916,10 @@ public final class VaultAdapter {
             if (otherDeck != null) {
                 for (Card card : otherDeck.getCards().values()) {
                     if (card != null && !card.getEntries().isEmpty()) {
-                        problem.addCard(CardItem.create(card), other.label());
+                        int kind = problem.addCard(CardItem.create(card), other.label());
+                        if (kind >= 0) {
+                            problem.kinds.get(kind).borrowed++;
+                        }
                     }
                 }
             }
@@ -339,6 +929,86 @@ public final class VaultAdapter {
         }
         problem.indexAttributes();
         return problem;
+    }
+
+    /** The cards in this deck, one stack each, or none when it cannot be read. Client side. */
+    public static List<ItemStack> deckCards(DeckChoice choice) {
+        List<ItemStack> out = new ArrayList<>();
+        CardDeck deck = buildDeck(choice);
+        if (deck != null) {
+            for (Card card : deck.getCards().values()) {
+                if (card != null && !card.getEntries().isEmpty()) {
+                    out.add(CardItem.create(card));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** A stat the game caps: its limit for this player, and the player's total of it from everything worn. */
+    public record GameCap(double limit, double total) {
+    }
+
+    /**
+     * CLIENT SIDE. The six stats the game caps, by attribute key: each one's
+     * limit for this player (AttributeLimitHelper: a base, plus cap bonuses
+     * from gear) and the player's current total of it. Both come from the
+     * attribute snapshot the server sends the client, which covers gear and
+     * curios, so the total includes the equipped deck. Empty if unreadable.
+     */
+    public static Map<String, GameCap> gameCaps(Player player) {
+        Map<String, GameCap> caps = new HashMap<>();
+        if (player == null) {
+            return caps;
+        }
+        try {
+            AttributeSnapshot snapshot = AttributeSnapshotHelper.getInstance().getSnapshot(player);
+            putCap(caps, snapshot, ModGearAttributes.COOLDOWN_REDUCTION, AttributeLimitHelper.getCooldownReductionLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.BLOCK, AttributeLimitHelper.getBlockChanceLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.RESISTANCE, AttributeLimitHelper.getResistanceLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.DURABILITY_WEAR_REDUCTION, AttributeLimitHelper.getDurabilityWearReductionLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.AREA_OF_EFFECT, AttributeLimitHelper.getAreaOfEffectLimit(player));
+            putCap(caps, snapshot, ModGearAttributes.LUCKY_HIT_CHANCE, AttributeLimitHelper.getLuckyHitChanceLimit(player));
+        } catch (Throwable t) {
+            caps.clear();
+        }
+        return caps;
+    }
+
+    private static void putCap(Map<String, GameCap> caps, AttributeSnapshot snapshot, VaultGearAttribute<Float> attribute, float limit) {
+        Float total = snapshot.getAttributeValue(attribute, VaultGearAttributeTypeMerger.floatSum());
+        caps.put(String.valueOf(attribute.getRegistryName()), new GameCap(limit, total == null ? 0.0 : total));
+    }
+
+    /** The equipped deck's own stat totals, by attribute key (what it adds to the player's totals). */
+    public static Map<String, Double> equippedDeckTotals(Player player) {
+        Map<String, Double> totals = new HashMap<>();
+        if (player == null) {
+            return totals;
+        }
+        try {
+            ItemStack equipped = equippedDeck(player);
+            if (isDeck(equipped)) {
+                CardDeck deck = CardDeckItem.getCardDeck(equipped).orElse(null);
+                if (deck != null) {
+                    for (VaultGearAttributeInstance<?> instance : deck.getSnapshotAttributes()) {
+                        totals.merge(String.valueOf(instance.getAttribute().getRegistryName()), numeric(instance.getValue()), Double::sum);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            totals.clear();
+        }
+        return totals;
+    }
+
+    /** The resource cards a Bounty core needs ("at least N resource cards"), from its saved data. */
+    private static int resourcesNeeded(BountyDeckModifier bounty) {
+        try {
+            return bounty.writeNbt().map(tag -> tag.getInt("resourcesNeeded")).orElse(0);
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 
     private static ItemStack equippedDeck(Player player) {
@@ -357,27 +1027,46 @@ public final class VaultAdapter {
     }
 
     /**
-     * SERVER SIDE. Rearranges the deck in the binder the player has open so it
-     * matches the wanted layout, taking cards from the deck itself, the binder's
-     * storage and the player's inventory, and putting removed cards into the
-     * binder. Everything is checked before anything is moved: either the whole
+     * SERVER SIDE. Rearranges one of the player's decks so it matches the
+     * wanted layout, while the player has a binder open: the deck in the
+     * binder's slot (where is WHERE_BINDER), the Curio deck (WHERE_CURIO) or
+     * the deck in an inventory slot (0 and up). Cards come from the deck
+     * itself, the binder's storage and the player's inventory; removed cards
+     * go into the binder. A Curio or inventory deck must still hold exactly
+     * the cards the client saw (expected), so a deck moved or changed in the
+     * meantime is refused; it is changed in place, as Vault's own deck screen
+     * does. Everything is checked before anything is moved: either the whole
      * layout is applied or nothing changes. Returns null on success, or the
      * reason it was refused.
      */
-    public static String apply(ServerPlayer player, int containerId, List<Wanted> wanted) {
+    public static String apply(ServerPlayer player, int containerId, int where, List<Wanted> expected, List<Wanted> wanted) {
         if (!(player.containerMenu instanceof CardBinderContainer menu) || menu.containerId != containerId || !menu.stillValid(player)) {
             return "The binder is no longer open.";
         }
-        CardDeckContainer deckSlots = menu.getDeckContainer();
-        Container storage = null;
-        for (Slot slot : menu.slots) {
-            if (slot instanceof CardBinderContainer.CardSlot) {
-                storage = slot.container;
-                break;
+        Container storage = binderStorage(menu);
+        CardDeckContainer deckSlots;
+        if (where == WHERE_BINDER) {
+            deckSlots = menu.getDeckContainer();
+            if (deckSlots == null || storage == null) {
+                return "There is no deck in the binder's deck slot.";
             }
-        }
-        if (deckSlots == null || storage == null) {
-            return "There is no deck in the binder's deck slot.";
+        } else {
+            if (storage == null) {
+                return "The binder is no longer open.";
+            }
+            if (VaultUtils.isVaultLevel(player.getLevel())) {
+                return "Decks cannot be changed inside a vault.";
+            }
+            ItemStack deckStack = where == WHERE_CURIO ? curioDeckStack(player)
+                : where >= 0 && where < player.getInventory().items.size() ? player.getInventory().items.get(where) : ItemStack.EMPTY;
+            if (!isDeck(deckStack)) {
+                return where == WHERE_CURIO ? "There is no deck in your Curio slot any more."
+                    : "That deck is no longer in that inventory slot. Press Best again and retry.";
+            }
+            deckSlots = new CardDeckContainer(deckStack);
+            if (!holds(deckSlots, expected)) {
+                return "That deck has changed since it was read. Press Best again and retry.";
+            }
         }
 
         // ---- Plan. Nothing is modified in this part. ----
@@ -386,12 +1075,12 @@ public final class VaultAdapter {
         for (Wanted slot : wanted) {
             int index = slot.x() + slot.y() * 9;
             if (!mapping.containsKey(index) || want.containsKey(index)) {
-                return "The deck in the binder has a different shape. Rescan and try again.";
+                return "The deck in the binder has a different shape. Press Best again and retry.";
             }
             want.put(index, slot.card());
         }
         if (want.size() != mapping.size()) {
-            return "The deck in the binder has a different shape. Rescan and try again.";
+            return "The deck in the binder has a different shape. Press Best again and retry.";
         }
 
         List<Integer> changed = new ArrayList<>();
@@ -467,7 +1156,7 @@ public final class VaultAdapter {
                 }
             }
             if (!found) {
-                return "A card in this layout is no longer where it was. Rescan and try again.";
+                return "A card in this layout is no longer where it was. Press Best again and retry.";
             }
         }
         if (leaving.size() > emptyStorage + fromStorage.size()) {
@@ -526,6 +1215,29 @@ public final class VaultAdapter {
         return null;
     }
 
+    /** The deck in the Curio deck slot, live (not a copy), the way Vault's own deck screen finds it. */
+    private static ItemStack curioDeckStack(Player player) {
+        try {
+            ItemStack stack = IntegrationCurios.getCurioItemStack(player, "deck", 0);
+            return stack == null ? ItemStack.EMPTY : stack;
+        } catch (Throwable t) {
+            return ItemStack.EMPTY;
+        }
+    }
+
+    /** Whether the deck holds exactly these cards, slot for slot (and has no other slots). */
+    private static boolean holds(CardDeckContainer deckSlots, List<Wanted> expected) {
+        Map<Integer, CardPos> mapping = deckSlots.getSlotMapping();
+        Set<Integer> seen = new HashSet<>();
+        for (Wanted slot : expected) {
+            int index = slot.x() + slot.y() * 9;
+            if (!mapping.containsKey(index) || !seen.add(index) || !Objects.equals(cardKey(deckSlots.getItem(index)), slot.card())) {
+                return false;
+            }
+        }
+        return seen.size() == mapping.size();
+    }
+
     /** Makes the binder re-pack its storage and resend the page to the player, as it does after a click. */
     private static void refreshBinder(CardBinderContainer menu) {
         try {
@@ -572,14 +1284,18 @@ public final class VaultAdapter {
         final ItemStack stack;
         final CompoundTag key;
         final boolean arcane;
+        /** A resource card: counts towards a Bounty core's condition. */
+        final boolean resource;
         final Map<String, Integer> sources = new LinkedHashMap<>();
         int count;
-        boolean nonStat;
+        /** Copies of count that sit in another of the player's decks. */
+        int borrowed;
 
-        Kind(ItemStack stack, CompoundTag key, boolean arcane) {
+        Kind(ItemStack stack, CompoundTag key, boolean arcane, boolean resource) {
             this.stack = stack;
             this.key = key;
             this.arcane = arcane;
+            this.resource = resource;
         }
     }
 
@@ -592,12 +1308,12 @@ public final class VaultAdapter {
         private final Map<String, Integer> kindByKey = new LinkedHashMap<>();
         private final Map<VaultGearAttribute<?>, Integer> attributeIndex = new IdentityHashMap<>();
         private final List<String> attributeKeys = new ArrayList<>();
+        /** Attributes some card gives as a number; the rest (ability level) only count as 1 each. */
+        private final List<Boolean> numeric = new ArrayList<>();
         private double[] norms = new double[0];
         private int[] current = new int[0];
-        /** The deck holds a core with a condition on the layout (a Bounty core). */
-        private boolean hasCoreConditions;
-        /** Index of Weights.CORE_CONDITIONS in attributeKeys, or -1. */
-        private int coreConditionIndex = -1;
+        /** Resource cards the deck's Bounty core needs, or 0 without one. */
+        private int resourceMinimum;
 
         private final DeckChoice choice;
 
@@ -616,7 +1332,8 @@ public final class VaultAdapter {
                 ItemStack single = stack.copy();
                 single.setCount(1);
                 index = this.kinds.size();
-                this.kinds.add(new Kind(single, tag, CardItem.getCard(stack).hasGroup(ARCANE)));
+                Card card = CardItem.getCard(stack);
+                this.kinds.add(new Kind(single, tag, card.hasGroup(ARCANE), card.hasGroup(RESOURCE)));
                 this.kindByKey.put(key, index);
             }
             Kind kind = this.kinds.get(index);
@@ -629,7 +1346,6 @@ public final class VaultAdapter {
         private void indexAttributes() {
             List<Double> largest = new ArrayList<>();
             for (Kind kind : this.kinds) {
-                boolean givesStat = false;
                 try {
                     Card card = CardItem.getCard(kind.stack);
                     for (CardEntry entry : card.getEntries()) {
@@ -637,17 +1353,17 @@ public final class VaultAdapter {
                         if (modifier == null) {
                             continue;
                         }
-                        if (modifier instanceof GreedCardModifier) {
-                            givesStat = true;
-                        }
                         for (VaultGearAttributeInstance<?> instance : modifier.getSnapshotAttributes(card.getTier())) {
-                            givesStat = true;
                             Integer index = this.attributeIndex.get(instance.getAttribute());
                             if (index == null) {
                                 index = this.attributeKeys.size();
                                 this.attributeIndex.put(instance.getAttribute(), index);
                                 this.attributeKeys.add(String.valueOf(instance.getAttribute().getRegistryName()));
+                                this.numeric.add(false);
                                 largest.add(0.0);
+                            }
+                            if (instance.getValue() instanceof Number) {
+                                this.numeric.set(index, true);
                             }
                             largest.set(index, Math.max(largest.get(index), Math.abs(numeric(instance.getValue()))));
                         }
@@ -655,15 +1371,7 @@ public final class VaultAdapter {
                 } catch (RuntimeException e) {
                     // A card the Vault code cannot read is treated as giving nothing.
                 }
-                kind.nonStat = !givesStat;
             }
-            if (this.hasCoreConditions) {
-                this.coreConditionIndex = this.attributeKeys.size();
-                this.attributeKeys.add(Weights.CORE_CONDITIONS);
-                largest.add(1.0);
-            }
-            this.attributeKeys.add(Weights.NON_STAT_CARDS);
-            largest.add(1.0);
             this.norms = new double[largest.size()];
             for (int i = 0; i < this.norms.length; i++) {
                 this.norms[i] = largest.get(i) > 0.0 ? largest.get(i) : 1.0;
@@ -722,6 +1430,62 @@ public final class VaultAdapter {
             return this.choice;
         }
 
+        /**
+         * How many cards of the layout would have to come out of another of the
+         * player's decks: copies beyond those in this deck, the binder and the
+         * inventory. Apply cannot move those.
+         */
+        public int borrowedNeeded(int[] layout) {
+            int[] used = new int[this.kinds.size()];
+            for (int kind : layout) {
+                if (kind >= 0) {
+                    used[kind]++;
+                }
+            }
+            int borrowed = 0;
+            for (int kind = 0; kind < used.length; kind++) {
+                Kind k = this.kinds.get(kind);
+                borrowed += Math.max(0, used[kind] - (k.count - k.borrowed));
+            }
+            return borrowed;
+        }
+
+        /**
+         * How many cards of the layout can only come out of one of your decks
+         * (the binder slot's, your Curio, your inventory's), other than this
+         * deck and the one labelled yours (your Active deck, whose cards it
+         * could use too): the copies needed beyond those.
+         */
+        public int fromOtherDecks(int[] layout, String yours) {
+            int[] used = new int[this.kinds.size()];
+            for (int kind : layout) {
+                if (kind >= 0) {
+                    used[kind]++;
+                }
+            }
+            int needed = 0;
+            for (int kind = 0; kind < used.length; kind++) {
+                if (used[kind] == 0) {
+                    continue;
+                }
+                int inDecks = 0;
+                for (Map.Entry<String, Integer> source : this.kinds.get(kind).sources.entrySet()) {
+                    String where = source.getKey();
+                    if (!where.equals(yours)
+                        && (where.startsWith("In binder: ") || where.startsWith("Equipped: ") || where.startsWith("Inventory: "))) {
+                        inDecks += source.getValue();
+                    }
+                }
+                needed += Math.max(0, used[kind] - (this.kinds.get(kind).count - inDecks));
+            }
+            return needed;
+        }
+
+        /** Whether some copies of this kind sit in another of the player's decks. */
+        public boolean kindBorrowed(int kind) {
+            return this.kinds.get(kind).borrowed > 0;
+        }
+
         /** For example "Deck x1, Binder p.3 x2". */
         public String kindSources(int kind) {
             StringBuilder out = new StringBuilder();
@@ -738,9 +1502,19 @@ public final class VaultAdapter {
             return this.current;
         }
 
-        /** True when this deck sits in the binder's deck slot, the only place the server can rearrange. */
+        /** True when this deck sits in the binder's deck slot. */
         public boolean inBinder() {
             return this.choice.inBinder();
+        }
+
+        /** Where the deck is, for Apply (see DeckChoice.where). */
+        public int where() {
+            return this.choice.where();
+        }
+
+        /** Whether Apply can rearrange this deck: one you have, in the binder's slot, your Curio or your inventory. */
+        public boolean canApply() {
+            return this.choice.where() != WHERE_NOWHERE;
         }
 
         /** A layout in the form the server needs: each slot's position and card identity. */
@@ -752,13 +1526,24 @@ public final class VaultAdapter {
             return out;
         }
 
-        /**
-         * Attribute ids, in the order used by Evaluator.totals(). The last is
-         * Weights.NON_STAT_CARDS; Weights.CORE_CONDITIONS comes just before it
-         * when the deck holds a core with a condition.
-         */
+        /** Attribute ids, in the order used by Evaluator.totals(). */
         public List<String> attributeKeys() {
             return this.attributeKeys;
+        }
+
+        /** Whether this attribute is a number (not, for example, an ability's level, which names an ability). */
+        public boolean isNumeric(int attribute) {
+            return attribute < this.numeric.size() && this.numeric.get(attribute);
+        }
+
+        /** Resource cards the deck's Bounty core needs, or 0 if it has none. */
+        public int resourceMinimum() {
+            return this.resourceMinimum;
+        }
+
+        /** Whether this kind is a resource card (counts towards a Bounty core). */
+        public boolean isResource(int kind) {
+            return this.kinds.get(kind).resource;
         }
 
         /** Largest value a single card gives for each attribute; used to put attributes on one scale. */
@@ -772,7 +1557,10 @@ public final class VaultAdapter {
         }
     }
 
-    /** Scores layouts by asking the Vault mod's own deck code. Not thread-safe; one per thread. */
+    /**
+     * Scores layouts by asking the Vault mod's own deck code. Not thread-safe:
+     * one per thread. Make it on the client thread; it may then be used on another.
+     */
     public static final class Evaluator {
         private final DeckProblem problem;
         private final CardDeck deck;
@@ -780,10 +1568,14 @@ public final class VaultAdapter {
         private final Card[][] copies;
         private final int[] used;
 
+        /** The deck copy's own cores, as read, for planCores to start from. */
+        private final List<DeckModifier<?>> ownCores;
+
         private Evaluator(DeckProblem problem) {
             this.problem = problem;
             // A fresh deck object per evaluator: real decks are re-read from the item's NBT.
             this.deck = buildDeck(problem.choice);
+            this.ownCores = new ArrayList<>(this.deck.getModifiers());
             int slots = problem.slotCount();
             this.positions = new CardPos[slots];
             for (CardPos pos : this.deck.getSlots()) {
@@ -811,43 +1603,64 @@ public final class VaultAdapter {
          */
         private Card copy(int kind, int n) {
             if (this.copies[kind][n] == null) {
-                this.copies[kind][n] = CardItem.getCard(this.problem.kinds.get(kind).stack);
+                ItemStack stack = this.problem.kinds.get(kind).stack;
+                // Evaluators on several search threads read the same stacks: one at a time per stack.
+                synchronized (stack) {
+                    this.copies[kind][n] = CardItem.getCard(stack);
+                }
             }
             return this.copies[kind][n];
         }
 
-        private double place(int[] layout) {
+        private void place(int[] layout) {
             java.util.Arrays.fill(this.used, 0);
-            double nonStat = 0.0;
             for (int slot = 0; slot < layout.length; slot++) {
                 int kind = layout[slot];
-                if (kind < 0) {
-                    this.deck.setCard(this.positions[slot], null);
-                } else {
-                    this.deck.setCard(this.positions[slot], this.copy(kind, this.used[kind]++));
-                    if (this.problem.kinds.get(kind).nonStat) {
-                        nonStat += 1.0;
-                    }
+                this.deck.setCard(this.positions[slot], kind < 0 ? null : this.copy(kind, this.used[kind]++));
+            }
+        }
+
+        /**
+         * Swaps the cores in this evaluator's deck copy (its own cores out,
+         * these in), for scoring one layout with many core mixes. A core that
+         * picks its slots rolls them from the seed. Empty puts none back.
+         */
+        public void setCores(List<ItemStack> cores, long seed) {
+            this.deck.clearModifiers();
+            for (ItemStack core : cores) {
+                DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+                if (modifier != null) {
+                    this.deck.addModifier(modifier, JavaRandom.ofScrambled(seed++));
                 }
             }
-            return nonStat;
+        }
+
+        /**
+         * The deck copy's own cores, then these socketed after them as the
+         * anvil does (a better one of a kind replaces it), for scoring one
+         * layout with many plans (see corePlans). Empty puts the deck back as it was.
+         */
+        public void planCores(List<ItemStack> cores, long seed) {
+            this.deck.clearModifiers();
+            for (DeckModifier<?> own : this.ownCores) {
+                this.deck.addModifier(own, JavaRandom.ofScrambled(seed));
+            }
+            for (ItemStack core : cores) {
+                DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(core).orElse(null);
+                if (modifier != null) {
+                    this.deck.addModifier(modifier, JavaRandom.ofScrambled(seed++));
+                }
+            }
         }
 
         /** Attribute totals for a layout, indexed like DeckProblem.attributeKeys(). */
         public double[] totals(int[] layout) {
             double[] totals = new double[this.problem.attributeKeys.size()];
-            totals[totals.length - 1] = this.place(layout);
+            this.place(layout);
             for (VaultGearAttributeInstance<?> instance : this.deck.getSnapshotAttributes()) {
                 Integer index = this.problem.attributeIndex.get(instance.getAttribute());
                 if (index != null) {
                     totals[index] += numeric(instance.getValue());
-                }
-            }
-            if (this.problem.coreConditionIndex >= 0) {
-                for (BountyDeckModifier bounty : this.deck.getModifiersOfType(BountyDeckModifier.class)) {
-                    if (bounty.test(this.deck)) {
-                        totals[this.problem.coreConditionIndex] += 1.0;
-                    }
                 }
             }
             return totals;
@@ -858,9 +1671,18 @@ public final class VaultAdapter {
          * (stats, card effects, sockets and modifiers). Client thread only.
          */
         public List<Component> deckText(int[] layout) {
-            this.place(layout);
+            // Vault's text code changes some cards' own tooltip each time it runs (a task
+            // card gains another "+" per call), so the text is built from fresh cards.
+            Evaluator fresh = new Evaluator(this.problem);
+            fresh.place(layout);
             List<Component> lines = new ArrayList<>();
-            this.deck.addText(lines, lines.size(), TooltipFlag.Default.NORMAL, 0.0F);
+            fresh.deck.addText(lines, lines.size(), TooltipFlag.Default.NORMAL, 0.0F);
+            if (lines.isEmpty()) {
+                // An empty deck has no text of its own: show at least its sockets.
+                int sockets = fresh.deck.getSocketCount();
+                int used = fresh.deck.getModifiers().size();
+                lines.add(new TextComponent("Sockets: " + "●".repeat(Math.min(used, sockets)) + "○".repeat(Math.max(0, sockets - used))));
+            }
             return lines;
         }
 

@@ -1,31 +1,69 @@
 # Vault Hunters 3 Deck Optimiser
 
-A small Forge mod for the Vault Hunters 3rd Edition modpack (Minecraft 1.18.2).
-It adds a **Best** button to the Card Binder screen. Pressing it searches for
-the best arrangement of your cards in a deck, scored with weights you set per
-attribute, and shows the top layouts next to your current one.
+A Forge mod for the Vault Hunters: 3rd Edition ReMastered modpack (Minecraft 1.18.2). Open a Card Binder and it can display the best arrangement of your cards, unlocked and crafted decks, stat cores, which are all scored with weights you set per stat. With the mod on the server too, one click rearranges the cards into any deck held, and can provide the automatically read binder contents, along with the core chest (upto one core chest is read).
 
-- **Client only:** it shows suggestions and nothing else. It sends nothing to
-  the server and moves no items.
-- **Client and server:** with the same JAR on the server, an **Apply** button
-  has the server move the cards into the layout you picked.
+**All scoring is run on the client to avoid any server impact.**
 
-Scores come from the Vault mod's own deck code, so scaling cards, conditions,
-greed cards and deck modifiers count exactly as they do in the game.
+Numbers are calcuated from the Vault mod's own deck code, so scaling cards, conditions,
+greed cards and deck cores count exactly as they do in the game.
 
 This is an unofficial fan project, not affiliated with or endorsed by the Vault
 Hunters team. It contains no Vault Hunters code or assets.
+
+![The binder with Best, the gold preview deck and its cores](docs/screenshot-overview.png)
+
+![A Curio deck made Active, with one of its better layouts previewed](docs/screenshot-active.png)
+
+![Hovering a core plan for its split](docs/screenshot-hover.png)
+
+## Features
+
+- **Every deck type at a glance.** A square for each deck type you have
+  unlocked, in rows by socket count, each showing what its best layout would
+  gain over your current decks.
+- **Preview any deck** beside the binder at full size, with its text, before
+  you craft it.
+- **Cores.** The best mix of your stat cores for each deck type, found for
+  you; try your own mix in the gold preview deck; and for the deck you use,
+  the three best plans of what to socket next, by Vault's own rules.
+- **Your decks.** Work on the deck in the binder's slot, your equipt Curio deck or
+  multiple decks in your inventory, without moving it.
+- **Better layouts of your own deck**, with the gain and the slots that change
+  outlined.
+- **Apply** (with the mod on the server): the server moves the cards for you,
+  in the binder slot, the Curio slot or your inventory, all or nothing.
+- **Your weights and caps**, with automatic caps for the six stats the game
+  limits.
+- **Everything searches in the background**, on several threads, prioritising the decks
+  you are looking at.
 
 ## Installing
 
 1. Download the JAR from the
    [latest release](https://github.com/playaz87/vault-hunters-3-deck-optimiser/releases/latest).
 2. With the game closed, put it in the pack instance's `mods/` folder.
-3. Optional, for **Apply**: put the same JAR in the server's `mods/` folder and
-   restart the server. Back up the world first; Apply moves real items.
+3. Recommended: put the same JAR in the server's `mods/` folder and restart
+   the server. Back up the world first; Apply moves real items.
+
+With the mod on the server, it sends every card in the binder at once, reads
+the cores in a chest beside the binder, and does **Apply**. Without it, the mod
+still shows everything, but only knows the binder pages you flip through, and
+Apply is greyed out.
+
+Client and server check each other's version when a binder opens. Nobody is
+refused a connection: if the server has no copy, an older one or a different
+one, **Apply** is greyed out and says why, and everything else works.
 
 If you play on a server you do not run, check that extra client mods are
 allowed there.
+
+### Screen size
+
+The layout is made for **GUI scale 3**. The binder always opens at scale 3
+(your own setting comes back when it closes and is never changed), so the
+window needs to be at least about **2060 × 980 pixels**. On a smaller window
+the **Best** button beside the deck slot is greyed out and says how big the
+window needs to be.
 
 ## Built against
 
@@ -40,128 +78,119 @@ allowed there.
 
 ## Using it
 
-1. Open a Card Binder. Put your deck in its deck slot, or leave the slot empty
-   to use the deck you have equipped.
-2. Flip through the binder's pages. The server only sends the page on screen,
-   so the mod knows only the cards on pages you have looked at since opening
-   the binder. Cards in your inventory and in the deck are always included.
-3. Press **Best** (under the deck slot).
+Open a Card Binder. The binder slides to the bottom-right corner and the
+optimiser fills the space around it. Everything in the binder works as before.
 
-The panel shows:
+### Best (the column on the left)
 
-- **Buttons** along the top: **Re-run**, **Rescan** (read the decks and cards
-  again), **Deck stats** / **Weights** (switch the right-hand side) and
-  **Close** (or press Escape).
-- **Deck picker**: `<` `>` (or scroll over it) switches which deck is being
-  optimized. Your own decks come first: the one in the binder, the one
-  equipped, and any in your inventory. Each is followed, in green, by a trial
-  of every deck core in your inventory it could take (see
-  [Trying a core](#trying-a-core)). After those comes an empty deck of every
-  type in the pack's `config/the_vault/card/decks.json`, shown in blue, so you
-  can see how your cards would do in a shape you do not own. Previews have no
-  cores, and deck types the config marks as unobtainable are left out.
-  Cards sitting in your other decks count as available.
-- **Layouts by weighted score**: the current deck and up to five suggestions,
-  with the score gain and how many slots differ. Click one to view it.
-- **Required cards**: cards every suggestion must hold (see
-  [Required cards](#required-cards)).
-- **The deck grid** for the selected layout. Slots outlined in yellow differ
-  from the current deck; a gold corner marks a required card. Hover a card to
-  see where it was found; click it to require it (or stop requiring it).
-- **Attributes** (the **Weights** view): every attribute your cards can give,
-  its weight, its cap, and its total now and in the selected layout. Hover a
-  row for the game's own wording. Use `-` / `+` to change a weight (shift-click
-  for steps of 1), or click the weight or the cap to type a number (Enter
-  saves, Escape cancels), then **Re-run**.
-- **Deck stats**: the deck's own tooltip text (stats, card effects, sockets and
-  cores) for the current deck beside the selected layout, exactly as the game
-  writes it.
+A square for every deck type you have unlocked, in rows by the most sockets a
+deck of that type can have (1 to 3 cores). Each shows what the
+best layout of a fresh deck of that type would gain over your Active deck. A
+dull `~` number is a rough first pass; it turns green (better) or red (worse)
+once the full search is done. A blue dot marks your deck's own type. Hover for
+details; the column scrolls when it is taller than the window.
 
-## Required cards
+Click a square to **preview** that type: its best layout appears beside the
+binder's deck area, gold-edged, with its text under it. Click again to hide
+it. A preview moves nothing.
 
-Some cards score nothing but you still want them in the deck: resource and
-task cards, or the resource cards a Bounty core needs. Mark them as required
-and every suggestion keeps them, placed where they cost the least score.
+Under each type with sockets, in brackets and a lighter green, is its gain
+with its **best cores**: every mix of your stat cores is tried for you. Click
+it to put that type, with those cores, in the gold deck.
 
-- In the binder (with the panel closed), **Alt+click** a card in the binder or
-  your inventory. Required cards get a gold outline. Alt+click again to stop.
-- In the panel, click a card in the deck grid.
-- Under **Required cards** in the panel, `-` / `+` set how many copies are
-  required.
+**Cores** has a square for each stat core you carry or keep in the chest by
+the binder. Click one to put it in the gold deck's first socket, shift-click
+for the next empty socket, and click a socket to take its core out.
 
-Marking one card marks every identical copy. Required cards are remembered
-until the game closes. Press **Re-run** after changing them.
+### Your decks and the Active deck
 
-If a required card cannot go in (for example an arcane card with no free
-arcane slot), the panel says how many did not fit. A required card you have
-not shown the mod (not in a deck, a binder page you looked at, or your
-inventory) is listed as not found.
+Under the binder's deck slot, a square for the deck in the slot (cyan), your
+Curio deck (magenta) and the decks in your inventory (pink, with a list when
+there are two or more). Click one to make it **Active**: it is drawn over the
+binder's deck area, and gains, layouts, stats and Apply all follow it. Click
+it again to go back to the slot's deck.
+
+### The boxes above the decks
+
+- **Preview layouts** (gold): the best three layouts of the deck type or core
+  picked in Best. Previews use every card you have, including those in your
+  other decks, and say how many the picked layout takes from them.
+- **Active layouts**: your deck as it is, then up to three better layouts
+  with their gain and how many slots change. Click one to preview it, with
+  every changed slot outlined.
+  - **Your deck's cores**: sockets used and free, the three best plans of
+    cores to socket (hover one for how much comes from the layout and how much
+    from the cores), and the gain of each core alone. Click one to preview it.
+  - **Apply** moves the cards for the picked layout after a second click to
+    confirm. Hover it when greyed out to see why.
+- **Stats**, over the binder: the weights and caps every search uses. `-` /
+  `+` change a weight (Shift for steps of 1); click a weight or cap to type it.
+  Automatic caps show grey. Value columns show your Active deck and the
+  preview. Changing a weight or cap lights **Re-run**.
+
+### The icons at the bottom
+
+- **Cards from my other decks** (off by default): lets your Active deck's
+  layouts use cards from your other decks. Apply is greyed out for layouts
+  that need them, since it cannot take cards out of another deck.
+- **Status** (`i`): how much of the binder was read, where cores came from,
+  how the searches are going, and what Apply did.
+- **All decks (dev)**: the old panel (see below).
+
+## Searching
+
+The deck you picked last goes first; other searches give way to it. Then a
+quick pass of every deck type, then each in full, then the core mixes.
+Results are kept while the binder is open: switching between your decks is
+instant when they have not changed. The search starts again when the binder's
+cards or your decks change (never while something is on the cursor), or when
+you press **Re-run** after changing weights or caps. It uses half the
+processor threads by default.
 
 ## Caps
 
-Some stats stop helping past a limit. Give an attribute a **cap** and anything
-above it scores nothing, so the search stops stacking it and spends the slots
-elsewhere. Click the attribute's cap cell and type the largest total that
-still counts, in the same units as the totals beside it. Leave it empty for no
-cap. A total over its cap is shown in orange with a `*`.
+Some stats stop helping past a limit. Give a stat a **cap** and anything above
+it scores nothing, so the search spends the slots elsewhere. Leave it empty
+for no cap.
 
-Caps only look at the deck. Stats from your gear are not counted yet, so if
-your gear already gives some of a capped stat, set the deck's cap to what is
-left.
-
-## Trying a core
-
-A deck with a free socket can take a deck core (a `the_vault:deck_socket`
-item). Keep the cores you want to compare in your inventory: the deck picker
-then offers each one the deck could take as a green trial, such as
-"In binder: Starter Deck + Crimson Core". The trial uses the same rule as the
-anvil: a free socket, or a better version of a core already in the deck.
-
-Colour and efficiency cores change card values, so the trial's scores show
-what the core would really give. Cores with a condition on the layout, such as
-a Bounty core's "at least 12 resource cards", add a **Core Conditions Met**
-attribute: raise its weight, or mark the resource cards as required, to make
-the search meet it.
-
-A trial is a what-if: **Apply** is off for it. Socket the core at an anvil,
-**Rescan**, and optimize the deck itself. Cores that pick their slots at random
-when socketed (the deck picker's tooltip says so) used one roll for the trial,
-so the real deck may differ.
+The six stats the game itself limits (cooldown reduction, block chance,
+resistance, durability wear reduction, area of effect and lucky hit chance)
+get a cap automatically, shown in grey: the game's limit minus what your gear
+and curios already give. A cap you type wins; empty it to go back to the
+automatic one.
 
 ## Applying a layout
 
-Needs the mod on the server too; otherwise **Apply** is greyed out.
+Needs the mod on the server, at the same version.
 
-Select a suggestion for the deck in the binder's deck slot and click
-**Apply #n**, then click again to confirm. The server then:
+The server first checks that the binder is still open, the deck still holds
+exactly the cards that were read, every card in the layout still exists (in
+the deck, the binder or your inventory) and fits its slot, and the binder has
+room for the cards coming out. A Curio or inventory deck cannot be changed in
+a vault. If any check fails, nothing moves and it says why. Otherwise
+everything moves at once; cards leaving the deck go into the binder.
 
-1. Checks the binder is still open, the deck has the same shape, every card in
-   the layout still exists (in the deck, the binder's storage or your
-   inventory), each card fits its slot, and the binder has room for the cards
-   coming out. If any check fails it changes nothing and says why.
-2. Moves everything in one go. Cards leaving the deck go into the binder.
-
-It cannot rearrange an equipped deck or one in your inventory, and it cannot
-take cards out of your other decks; put the deck in the binder's slot first.
-It never puts cores into sockets, so a core trial cannot be applied.
-After applying, the binder's storage has changed, so flip through its pages
-again before the next run.
+Apply never crafts decks or sockets cores: do that yourself, then Apply on the
+new deck.
 
 ## How the score works
 
-Attribute totals come from the Vault mod's own deck code, so scalers,
-conditions, greed cards and deck cores behave as in the game. Each total is
-cut down to its cap if it has one, divided by the largest value any single one
-of your cards gives for that attribute, multiplied by its weight, and summed.
-So with all weights at 1, one point is roughly "one best card's worth" of any
-attribute.
+Each stat total is cut down to its cap, divided by the largest value any one
+of your cards gives for that stat, multiplied by its weight, and summed. With
+all weights at 1, one point is roughly "one best card's worth" of any stat.
+Stats that are not numbers, like an ability's level, are left out.
 
-Cards that give no stat themselves (resource and task cards) score nothing by
-default. Require them (see [Required cards](#required-cards)), or raise the
-weight of **Cards With No Stat** to favour them in general.
+Settings are saved in `config/vhdeckoptimizer.json`: `weights`, `caps`,
+`defaultWeight`, `iterations` and `restarts` (a full search),
+`quickIterations` (the quick pass), `threads` (0 = half the processor
+threads), `useOtherDecks`, and `aimForBounty` (old panel only).
 
-Settings are saved in `config/vhdeckoptimizer.json` (`weights`, `caps`,
-`defaultWeight`, `iterations`, `restarts`).
+## The old panel
+
+**All decks (dev)** opens the panel from earlier versions, kept for comparing
+numbers. It also has tools Best does not have yet: required cards (cards every
+layout must keep, such as resource cards) and a Bounty core's resource-card
+target. It will go once those have a home in Best.
 
 ## Building
 
@@ -187,8 +216,8 @@ last release. Changes to only the workflows, README or licence do not release.
 For a minor or major version, push a tag by hand; later merges count up from it:
 
 ```
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 ## When the pack updates

@@ -14,6 +14,12 @@ import java.util.function.DoubleConsumer;
  *
  * Required cards (Problem.required) are put into every starting layout, in
  * the slots where they cost the least score, and no move may take them out.
+ * The group target (Problem.groupMinimum, such as a Bounty core's resource
+ * cards) works the same way for any mix of the group's kinds.
+ *
+ * Each restart is independent, so restarts can run on several threads at once:
+ * {@link #restart} runs one, {@link #merge} combines their results. A Problem
+ * is used by one thread at a time; give each thread its own.
  */
 public final class Annealer {
     public record Result(int[] layout, double score) {
@@ -21,6 +27,13 @@ public final class Annealer {
 
     /** Tiny preference for layouts that need fewer cards moved, to break ties. */
     private static final double CHANGE_PENALTY = 1.0e-6;
+    /**
+     * Tiny preference for filled slots, larger than CHANGE_PENALTY: an empty
+     * slot never beats a card that costs nothing (an arcane card nothing else
+     * can replace, say), even though filling it counts as a change. Swapping
+     * one card for another that scores the same is still not worth a move.
+     */
+    private static final double FILL_BONUS = 2.0e-6;
 
     private final Problem problem;
     private final int slots;
@@ -28,6 +41,8 @@ public final class Annealer {
     private final int[] current;
     /** Fewest copies of each kind a layout must hold, capped at how many exist. */
     private final int[] required;
+    /** Group cards every layout keeps: groupMinimum, or fewer if that many could not be placed. */
+    private int groupTarget;
     private final Random random;
     private final BooleanSupplier cancelled;
 
@@ -72,23 +87,61 @@ public final class Annealer {
         return missing;
     }
 
+    /** Runs every restart one after another on this thread. */
     public static List<Result> run(Problem problem, int iterations, int restarts, long seed,
                                    BooleanSupplier cancelled, DoubleConsumer progress) {
-        Annealer annealer = new Annealer(problem, seed, cancelled);
         List<Result> found = new ArrayList<>();
-        if (annealer.slots == 0) {
+        if (problem.slotCount() == 0) {
             return found;
         }
-        for (int restart = 0; restart < restarts && !cancelled.getAsBoolean(); restart++) {
-            final int r = restart;
-            annealer.start(restart == 0 ? annealer.current.clone() : annealer.randomLayout());
-            int[] best = annealer.anneal(iterations, done -> progress.accept((r + 0.9 * done) / restarts));
-            annealer.start(best);
-            annealer.greedy();
-            progress.accept((r + 1.0) / restarts);
-            int[] result = annealer.layout.clone();
-            if (found.stream().noneMatch(other -> Arrays.equals(other.layout, result))) {
-                found.add(new Result(result, annealer.value));
+        for (int r = 0; r < restarts && !cancelled.getAsBoolean(); r++) {
+            final int done = r;
+            found.add(restart(problem, iterations, r, seed, cancelled, p -> progress.accept((done + p) / restarts)));
+        }
+        progress.accept(1.0);
+        return merge(problem, found);
+    }
+
+    /**
+     * One restart: restart 0 starts from the deck as it is, the others from a
+     * random layout. Returns the layout found with its internal objective (not
+     * yet the plain score: pass the results to {@link #merge}).
+     */
+    public static Result restart(Problem problem, int iterations, int index, long seed,
+                                 BooleanSupplier cancelled, DoubleConsumer progress) {
+        return restart(problem, iterations, Integer.MAX_VALUE, index, seed, cancelled, progress);
+    }
+
+    /**
+     * As above, with at most maxSweeps passes of the final clean-up. The
+     * clean-up tries every single move (each swap, each card in each slot) and
+     * repeats until none helps; on a big deck that costs more than the run
+     * itself, so a quick run can stop it after one pass.
+     */
+    public static Result restart(Problem problem, int iterations, int maxSweeps, int index, long seed,
+                                 BooleanSupplier cancelled, DoubleConsumer progress) {
+        Annealer annealer = new Annealer(problem, seed + 7919L * index, cancelled);
+        if (annealer.slots == 0) {
+            return new Result(new int[0], 0.0);
+        }
+        annealer.start(index == 0 ? annealer.current.clone() : annealer.randomLayout());
+        int[] best = annealer.anneal(iterations, done -> progress.accept(0.9 * done));
+        annealer.start(best);
+        annealer.greedy(maxSweeps);
+        progress.accept(1.0);
+        return new Result(annealer.layout.clone(), annealer.value);
+    }
+
+    /**
+     * Combines restart results: drops repeats, puts the best first and replaces
+     * the internal objective with the plain score. Calls problem.score, so run
+     * it on the thread that owns that problem.
+     */
+    public static List<Result> merge(Problem problem, List<Result> raw) {
+        List<Result> found = new ArrayList<>();
+        for (Result result : raw) {
+            if (result != null && found.stream().noneMatch(other -> Arrays.equals(other.layout, result.layout))) {
+                found.add(result);
             }
         }
         found.sort((a, b) -> Double.compare(b.score, a.score));
@@ -97,6 +150,44 @@ public final class Annealer {
             out.add(new Result(result.layout, problem.score(result.layout)));
         }
         return out;
+    }
+
+    /**
+     * How many runs ended on a layout scoring the same as the best one found
+     * (within 1e-6). raw: the results of the runs; merged: the same after
+     * {@link #merge}, best first. Many runs agreeing means the search is sure.
+     */
+    public static int agreeing(List<Result> raw, List<Result> merged) {
+        if (merged.isEmpty()) {
+            return 0;
+        }
+        double best = merged.get(0).score;
+        int agree = 0;
+        for (Result run : raw) {
+            if (run == null) {
+                continue;
+            }
+            for (Result found : merged) {
+                if (Arrays.equals(found.layout, run.layout)) {
+                    if (Math.abs(found.score - best) <= 1.0e-6) {
+                        agree++;
+                    }
+                    break;
+                }
+            }
+        }
+        return agree;
+    }
+
+    /** How many cards of the target group a layout holds. */
+    public static int groupCount(Problem problem, int[] layout) {
+        int count = 0;
+        for (int kind : layout) {
+            if (kind >= 0 && problem.inGroup(kind)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private void start(int[] from) {
@@ -111,7 +202,58 @@ public final class Annealer {
             }
         }
         this.placeRequired();
+        this.placeGroup();
+        // If not enough group cards fit, the search keeps as many as it managed.
+        this.groupTarget = Math.min(this.problem.groupMinimum(), groupCount(this.problem, this.layout));
         this.value = this.objective();
+    }
+
+    /**
+     * Adds group cards until the layout holds groupMinimum of them, one at a
+     * time, each into the slot where it costs the least score. A slot holding
+     * a required card that is not spare, or a group card, is never used.
+     */
+    private void placeGroup() {
+        int minimum = this.problem.groupMinimum();
+        while (minimum > 0 && groupCount(this.problem, this.layout) < minimum && !this.cancelled.getAsBoolean()) {
+            int bestSlot = -1;
+            int bestKind = -1;
+            double bestValue = Double.NEGATIVE_INFINITY;
+            for (int slot = 0; slot < this.slots; slot++) {
+                int old = this.layout[slot];
+                if (old >= 0 && (this.problem.inGroup(old) || this.used(old) <= this.required[old])) {
+                    continue;
+                }
+                int kind = this.spareGroupKind(slot);
+                if (kind < 0) {
+                    continue;
+                }
+                this.replaceUnchecked(slot, kind);
+                double next = this.objective();
+                this.replaceUnchecked(slot, old);
+                if (next > bestValue) {
+                    bestValue = next;
+                    bestSlot = slot;
+                    bestKind = kind;
+                }
+            }
+            if (bestSlot < 0) {
+                return;
+            }
+            this.replaceUnchecked(bestSlot, bestKind);
+        }
+    }
+
+    /** A group kind with a copy left that may go in this slot (the one with most copies left), or -1. */
+    private int spareGroupKind(int slot) {
+        int best = -1;
+        for (int kind = 0; kind < this.kinds; kind++) {
+            if (this.left[kind] > 0 && this.problem.inGroup(kind) && this.problem.allowed(slot, kind)
+                && (best < 0 || this.left[kind] > this.left[best])) {
+                best = kind;
+            }
+        }
+        return best;
     }
 
     /**
@@ -147,12 +289,16 @@ public final class Annealer {
 
     private double objective() {
         int changed = 0;
+        int filled = 0;
         for (int slot = 0; slot < this.slots; slot++) {
             if (this.layout[slot] != this.current[slot]) {
                 changed++;
             }
+            if (this.layout[slot] >= 0) {
+                filled++;
+            }
         }
-        return this.problem.score(this.layout) - CHANGE_PENALTY * changed;
+        return this.problem.score(this.layout) - CHANGE_PENALTY * changed + FILL_BONUS * filled;
     }
 
     private int[] randomLayout() {
@@ -218,6 +364,10 @@ public final class Annealer {
             return false;
         }
         if (old >= 0 && this.used(old) <= this.required[old]) {
+            return false;
+        }
+        if (old >= 0 && this.problem.inGroup(old) && (kind < 0 || !this.problem.inGroup(kind))
+            && groupCount(this.problem, this.layout) <= this.groupTarget) {
             return false;
         }
         if (old >= 0) {
@@ -298,9 +448,9 @@ public final class Annealer {
     }
 
     /** Takes any single improving move until none is left. */
-    private void greedy() {
+    private void greedy(int maxSweeps) {
         boolean improved = true;
-        while (improved && !this.cancelled.getAsBoolean()) {
+        for (int sweep = 0; improved && sweep < maxSweeps && !this.cancelled.getAsBoolean(); sweep++) {
             improved = false;
             for (int a = 0; a < this.slots; a++) {
                 for (int b = a + 1; b < this.slots; b++) {

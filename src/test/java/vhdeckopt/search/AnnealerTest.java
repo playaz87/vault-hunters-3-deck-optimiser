@@ -254,4 +254,179 @@ class AnnealerTest {
         });
         assertTrue(results.isEmpty());
     }
+
+    /**
+     * Two slots. Slot 0 only takes kind 1 (like an arcane slot); kinds 1 and 2
+     * score nothing. Kind 0 scores 1 and only fits slot 1.
+     */
+    private static final class Arcane implements Problem {
+        final int[] start;
+
+        Arcane(int... start) {
+            this.start = start;
+        }
+
+        public int slotCount() {
+            return 2;
+        }
+
+        public int kindCount() {
+            return 3;
+        }
+
+        public int available(int kind) {
+            return 1;
+        }
+
+        public boolean allowed(int slot, int kind) {
+            return slot == 0 ? kind != 0 : kind == 0;
+        }
+
+        public int[] current() {
+            return this.start;
+        }
+
+        public double score(int[] layout) {
+            return layout[1] == 0 ? 1.0 : 0.0;
+        }
+    }
+
+    @Test
+    void fillsASlotNothingElseCanUseEvenWithACardWorthNothing() {
+        for (Annealer.Result result : Annealer.run(new Arcane(-1, -1), 500, 3, 9L, () -> false, p -> {
+        })) {
+            assertTrue(result.layout()[0] >= 0, "the arcane slot is filled");
+            assertEquals(0, result.layout()[1]);
+        }
+    }
+
+    @Test
+    void neverSwapsOneWorthlessCardForAnother() {
+        List<Annealer.Result> results = Annealer.run(new Arcane(2, 0), 500, 1, 3L, () -> false, p -> {
+        });
+        assertArrayEquals(new int[]{2, 0}, results.get(0).layout());
+    }
+
+    @Test
+    void restartsRunSeparatelyMergeLikeOneRun() {
+        Grid grid = new Grid();
+        List<Annealer.Result> raw = new java.util.ArrayList<>();
+        for (int r = 0; r < 4; r++) {
+            raw.add(Annealer.restart(grid, 4000, r, 42L, () -> false, p -> {
+            }));
+        }
+        List<Annealer.Result> merged = Annealer.merge(grid, raw);
+        List<Annealer.Result> run = Annealer.run(grid, 4000, 4, 42L, () -> false, p -> {
+        });
+        assertEquals(run.size(), merged.size());
+        for (int i = 0; i < run.size(); i++) {
+            assertArrayEquals(run.get(i).layout(), merged.get(i).layout());
+            assertEquals(run.get(i).score(), merged.get(i).score(), 1.0e-9);
+        }
+        for (int i = 1; i < merged.size(); i++) {
+            assertTrue(merged.get(i - 1).score() >= merged.get(i).score(), "best first");
+        }
+    }
+
+    @Test
+    void oneCleanUpPassIsNeverBetterThanAFullCleanUp() {
+        Grid grid = new Grid();
+        for (int r = 0; r < 4; r++) {
+            Annealer.Result quick = Annealer.restart(grid, 300, 1, r, 7L, () -> false, p -> {
+            });
+            Annealer.Result full = Annealer.restart(grid, 300, Integer.MAX_VALUE, r, 7L, () -> false, p -> {
+            });
+            assertTrue(full.score() >= quick.score() - 1.0e-12, "the full clean-up continues from where one pass stops");
+        }
+    }
+
+    @Test
+    void countsTheRunsThatEndedOnTheBestScore() {
+        List<Annealer.Result> raw = List.of(
+            new Annealer.Result(new int[]{1, 2}, 0.0),
+            new Annealer.Result(new int[]{2, 1}, 0.0),
+            new Annealer.Result(new int[]{1, 2}, 0.0),
+            new Annealer.Result(new int[]{0, 0}, 0.0));
+        List<Annealer.Result> merged = List.of(
+            new Annealer.Result(new int[]{1, 2}, 5.0),
+            new Annealer.Result(new int[]{2, 1}, 5.0),
+            new Annealer.Result(new int[]{0, 0}, 3.0));
+        assertEquals(3, Annealer.agreeing(raw, merged), "two runs on the best layout, one on an equal mirror");
+    }
+
+    /**
+     * Six slots. Kind 0 scores 1 a copy (6 copies). Kinds 1 and 2 are
+     * "resource" cards that score nothing (copies set per test).
+     */
+    private static final class Bounty implements Problem {
+        final int minimum;
+        final int resourceCopies;
+
+        Bounty(int minimum, int resourceCopies) {
+            this.minimum = minimum;
+            this.resourceCopies = resourceCopies;
+        }
+
+        public int slotCount() {
+            return 6;
+        }
+
+        public int kindCount() {
+            return 3;
+        }
+
+        public int available(int kind) {
+            return kind == 0 ? 6 : this.resourceCopies;
+        }
+
+        public boolean allowed(int slot, int kind) {
+            return true;
+        }
+
+        public int groupMinimum() {
+            return this.minimum;
+        }
+
+        public boolean inGroup(int kind) {
+            return kind != 0;
+        }
+
+        public int[] current() {
+            return new int[]{-1, -1, -1, -1, -1, -1};
+        }
+
+        public double score(int[] layout) {
+            double score = 0;
+            for (int kind : layout) {
+                if (kind == 0) {
+                    score += 1;
+                }
+            }
+            return score;
+        }
+    }
+
+    @Test
+    void withoutATargetResourceCardsAreLeftOut() {
+        Annealer.Result best = Annealer.run(new Bounty(0, 3), 2000, 3, 5L, () -> false, p -> {
+        }).get(0);
+        assertEquals(0, Annealer.groupCount(new Bounty(0, 3), best.layout()));
+    }
+
+    @Test
+    void aBountyTargetKeepsEnoughResourceCardsOfAnyKind() {
+        Bounty problem = new Bounty(4, 3);
+        for (Annealer.Result result : Annealer.run(problem, 2000, 4, 11L, () -> false, p -> {
+        })) {
+            assertEquals(4, Annealer.groupCount(problem, result.layout()), "exactly the target: more would cost score");
+        }
+    }
+
+    @Test
+    void keepsAsManyAsExistWhenTheTargetCannotBeMet() {
+        Bounty problem = new Bounty(5, 2);
+        Annealer.Result best = Annealer.run(problem, 2000, 3, 2L, () -> false, p -> {
+        }).get(0);
+        assertEquals(4, Annealer.groupCount(problem, best.layout()), "both copies of both resource kinds");
+    }
 }
