@@ -1166,22 +1166,31 @@ final class BestPanel {
         return label.startsWith("Equipped: ") ? "Curio: " + label.substring("Equipped: ".length()) : label;
     }
 
-    /** The cyan trim on the binder deck slot's three open edges: full when its deck is Active, faint otherwise. */
+    /**
+     * The cyan trim on the binder deck slot's three open edges, one unit outside
+     * Vault's frame and stepped round its two rounded corners: bright when its
+     * deck is Active, dim otherwise. Solid colours (the dim one mixed with the
+     * screen's grey), so nothing drawn around it can change how it blends.
+     */
     private void drawSlotTrim(PoseStack pose, AbstractContainerScreen<?> screen) {
         net.minecraft.world.inventory.Slot slot = VaultAdapter.binderDeckSlot(this.menu);
         if (slot == null) {
             return;
         }
-        // Vault's frame round the slot: 7 out from its item on every side.
-        int x0 = screen.getGuiLeft() + slot.x - 7;
-        int y0 = screen.getGuiTop() + slot.y - 7;
-        int x1 = x0 + 30;
-        int y1 = y0 + 30;
-        int colour = this.placement.equals("SLOT") ? BinderLayout.CYAN : 0x805BC8E8;
+        // Vault's frame round the slot: its outline 5 out from the item on every side
+        // (top row t, right column r, bottom row b), each corner cut by two steps.
+        int t = screen.getGuiTop() + slot.y - 5;
+        int b = screen.getGuiTop() + slot.y + 20;
+        int r = screen.getGuiLeft() + slot.x + 20;
         int left = screen.getGuiLeft() + 226;
-        GuiComponent.fill(pose, left, y0 - 1, x1 + 1, y0, colour);
-        GuiComponent.fill(pose, left, y1, x1 + 1, y1 + 1, colour);
-        GuiComponent.fill(pose, x1, y0 - 1, x1 + 1, y1 + 1, colour);
+        int colour = this.placement.equals("SLOT") ? BinderLayout.CYAN : 0xFF4D8494;
+        GuiComponent.fill(pose, left, t - 1, r - 1, t, colour);
+        GuiComponent.fill(pose, r - 1, t, r, t + 1, colour);
+        GuiComponent.fill(pose, r, t + 1, r + 1, t + 2, colour);
+        GuiComponent.fill(pose, r + 1, t + 2, r + 2, b - 1, colour);
+        GuiComponent.fill(pose, r, b - 1, r + 1, b, colour);
+        GuiComponent.fill(pose, r - 1, b, r, b + 1, colour);
+        GuiComponent.fill(pose, left, b + 1, r - 1, b + 2, colour);
     }
 
     /** The "?" drawn in the ghost grid's cells, columns 2 to 6 of 9. */
