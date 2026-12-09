@@ -2552,7 +2552,7 @@ final class BestPanel {
         int ly = y + (h - pitch * (word.length() - 1) - 8) / 2;
         for (int i = 0; i < word.length(); i++) {
             String letter = word.substring(i, i + 1);
-            int letterColour = !on ? 0xFF3A3B46 : i < 2 ? 0x30FFFFFF : colour;
+            int letterColour = !on ? mutedCycle(i) : i < 2 ? 0x30FFFFFF : colour;
             font.draw(pose, letter, x + (w - font.width(letter)) / 2.0F + 0.5F, ly + i * pitch, letterColour);
         }
         if (on) {
@@ -2562,6 +2562,26 @@ final class BestPanel {
             this.tooltip = on ? List.of(new TextComponent(this.activeLabel()), new TextComponent("§7Active. Click to have none Active."))
                 : List.of(new TextComponent("No Active deck"), new TextComponent("§7Click Binder, Equipt or Held Deck to pick one."));
         }
+    }
+
+    /** The three deck colours, muted halfway to the inactive grey: teal, plum, rose. */
+    private static final int[] MUTED = {0x4A8197, 0x874A8F, 0x9C5370};
+    /** One trip through the three, in milliseconds; each letter runs a little behind the one above. */
+    private static final long CYCLE_MS = 10_000L;
+    private static final long LETTER_LAG_MS = 500L;
+
+    /** The colour of INACTIVE's letter i now: slowly cycling through the muted deck colours. */
+    private static int mutedCycle(int letter) {
+        long t = Math.floorMod(System.currentTimeMillis() - letter * LETTER_LAG_MS, CYCLE_MS);
+        float phase = t * MUTED.length / (float) CYCLE_MS;
+        int from = (int) phase;
+        float f = phase - from;
+        int a = MUTED[from % MUTED.length];
+        int b = MUTED[(from + 1) % MUTED.length];
+        int red = Math.round(((a >> 16) & 0xFF) * (1 - f) + ((b >> 16) & 0xFF) * f);
+        int green = Math.round(((a >> 8) & 0xFF) * (1 - f) + ((b >> 8) & 0xFF) * f);
+        int blue = Math.round((a & 0xFF) * (1 - f) + (b & 0xFF) * f);
+        return 0xFF000000 | red << 16 | green << 8 | blue;
     }
 
     /** A two-line label in small text, centred on cx. */
