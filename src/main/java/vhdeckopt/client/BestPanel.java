@@ -2084,6 +2084,24 @@ final class BestPanel {
     private static final net.minecraft.resources.ResourceLocation KENNY =
         new net.minecraft.resources.ResourceLocation(vhdeckopt.VhDeckOptimizer.MOD_ID, "textures/gui/kenny.png");
 
+    /** Kenny's square: his face in a frame like the JEI row's other icons. */
+    static void kennyIcon(PoseStack pose, int x, int y, int s, boolean hover) {
+        GuiComponent.fill(pose, x, y, x + s, y + s, hover ? 0xFFFFFFFF : 0xFF9A9AA8);
+        GuiComponent.fill(pose, x + 1, y + 1, x + s - 1, y + s - 1, 0xFF24252E);
+        com.mojang.blaze3d.systems.RenderSystem.setShader(net.minecraft.client.renderer.GameRenderer::getPositionTexShader);
+        com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+        com.mojang.blaze3d.systems.RenderSystem.setShaderTexture(0, KENNY);
+        GuiComponent.blit(pose, x + 1, y + 1, s - 2, s - 2, 0.0F, 0.0F, 8, 8, 8, 8);
+    }
+
+    static List<Component> kennyTooltip() {
+        return ClientHooks.blind()
+            ? List.of(new TextComponent("Blind-o mode: on"), new TextComponent("§7Vault's binder alone, at GUI scale 4."),
+                new TextComponent("§7Click to go back to the optimiser."))
+            : List.of(new TextComponent("Blind-o mode"), new TextComponent("§7Click for Vault's binder alone, at GUI scale 4"),
+                new TextComponent("§7(the optimiser hidden). Click Kenny again to come back."));
+    }
+
     private void drawJeiRow(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
         int s = BinderLayout.DEV_H;
         int y = screen.height - BinderLayout.JEI_ROW + 5;
@@ -2123,16 +2141,17 @@ final class BestPanel {
         if (statusHover) {
             this.tooltip = this.strip.statusLines();
         }
-        // Kenny, left of the old panel's button.
-        int kx = BinderLayout.devX(screen) - 4 - s;
-        GuiComponent.fill(pose, kx, y, kx + s, y + s, 0xFF9A9AA8);
-        GuiComponent.fill(pose, kx + 1, y + 1, kx + s - 1, y + s - 1, 0xFF24252E);
-        com.mojang.blaze3d.systems.RenderSystem.setShader(net.minecraft.client.renderer.GameRenderer::getPositionTexShader);
-        com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-        com.mojang.blaze3d.systems.RenderSystem.setShaderTexture(0, KENNY);
-        GuiComponent.blit(pose, kx + 1, y + 1, s - 2, s - 2, 0.0F, 0.0F, 8, 8, 8, 8);
-        this.regions.add(new Region(kx, y, s, s, () -> {
+        // Kenny, left of the old panel's button: blind-o mode.
+        int[] k = BinderLayout.kenny(screen);
+        boolean kennyHover = inside(mouseX, mouseY, k[0], k[1], k[2], k[2]);
+        kennyIcon(pose, k[0], k[1], k[2], kennyHover);
+        this.regions.add(new Region(k[0], k[1], k[2], k[2], () -> {
+            OptimizerOverlay.click();
+            ClientHooks.toggleBlind(screen);
         }));
+        if (kennyHover) {
+            this.tooltip = kennyTooltip();
+        }
         // How many layouts the Preview and Active boxes list: 3 or 5.
         int rx = sx + s + 4;
         int rows = this.weights.layoutRows;

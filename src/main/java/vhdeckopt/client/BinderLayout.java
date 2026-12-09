@@ -112,6 +112,12 @@ final class BinderLayout {
 
     /** The binder screen we slid, if it is still open. */
     private static AbstractContainerScreen<?> placed;
+    /** The binder screen in blind-o mode (GUI scale 4, none of ours but Kenny), if it is still open. */
+    private static AbstractContainerScreen<?> placedBlind;
+    /** Blind-o mode: Vault's binder alone at GUI scale 4. */
+    static final int BLIND_SCALE = 4;
+    /** Vault's own right edge (its deck slot), without our column and toggle. */
+    private static final int VAULT_OWN_RIGHT = 255;
 
     private BinderLayout() {
     }
@@ -130,6 +136,20 @@ final class BinderLayout {
      * layout the binder stays where Vault puts it.
      */
     static void place(AbstractContainerScreen<?> screen) {
+        placedBlind = null;
+        if (ClientHooks.blind()) {
+            // Blind-o mode: Vault's binder alone at GUI scale 4, in the bottom-right corner when it
+            // fits there (else where Vault puts it).
+            placed = null;
+            placedBlind = screen;
+            int left = screen.width - MARGIN - VAULT_OWN_RIGHT;
+            int top = screen.height - JEI_ROW - GROUP_BOTTOM;
+            if (fitsBlind(screen.width, screen.height) && moveTo(screen, left, top)
+                && screen instanceof iskallia.vault.client.gui.framework.screen.AbstractElementContainerScreen<?> elements) {
+                elements.requestLayout();
+            }
+            return;
+        }
         int left = screen.width - MARGIN - VAULT_RIGHT;
         int top = screen.height - JEI_ROW - GROUP_BOTTOM;
         // Written for GUI scale 3 (see ClientHooks.forceScale): at any other scale, the old button only.
@@ -193,6 +213,24 @@ final class BinderLayout {
     /** The binder screen has closed. */
     static void forget() {
         placed = null;
+        placedBlind = null;
+    }
+
+    /** Whether a screen this big (in GUI units) has room for Vault's binder alone, in the corner (blind-o mode). */
+    static boolean fitsBlind(int width, int height) {
+        int left = width - MARGIN - VAULT_OWN_RIGHT;
+        int top = height - JEI_ROW - GROUP_BOTTOM;
+        return left + STATS_LEFT >= MARGIN && top + VAULT_TOP >= MARGIN;
+    }
+
+    /** Whether this screen is the binder in blind-o mode. */
+    static boolean isBlind(AbstractContainerScreen<?> screen) {
+        return screen != null && screen == placedBlind;
+    }
+
+    /** Kenny's square in the JEI row, left of where the old panel's button is: {x, y, size}. */
+    static int[] kenny(AbstractContainerScreen<?> screen) {
+        return new int[]{devX(screen) - 4 - DEV_H, devY(screen), DEV_H};
     }
 
     /** Whether this screen is the binder we slid into the corner. */
