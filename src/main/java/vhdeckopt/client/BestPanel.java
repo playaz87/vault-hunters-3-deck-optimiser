@@ -1197,12 +1197,14 @@ final class BestPanel {
     private static final String[] GHOST_MARK = {".XXX.", "X...X", "...X.", "..X..", ".....", "..X.."};
 
     /**
-     * No Active deck: a recessed tray where a deck goes, with a faint grid on
-     * Vault's own card positions (so any deck's cards land on its cells) and a
-     * "?" in it; a second tray, with blank lines, for its text. The grid is
-     * the largest deck's (decks.json: at most 9 wide and 6 tall), a full 9 by 6.
+     * The recessed tray where the Active deck goes, with a faint grid on Vault's
+     * own card positions (so any deck's cards land on its cells), and a second
+     * tray, with blank lines, for its text. The grid is the largest deck's
+     * (decks.json: at most 9 wide and 6 tall), a full 9 by 6. Always there,
+     * under the Active deck; with none, drawn over Vault's hidden deck, with a
+     * "?" in the grid (mark).
      */
-    private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen) {
+    private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen, boolean mark) {
         int gx = screen.getGuiLeft();
         int gy = screen.getGuiTop();
         int left = gx + BinderLayout.STATS_LEFT;
@@ -1226,8 +1228,7 @@ final class BestPanel {
                 int cx = gx + 42 - 9 * CELL + column * CELL - 1;
                 int cy = gy + 108 - 6 * CELL + row * CELL - 1;
                 int markColumn = column - 2;
-                boolean mark = markColumn >= 0 && markColumn < 5 && GHOST_MARK[row].charAt(markColumn) == 'X';
-                if (mark) {
+                if (mark && markColumn >= 0 && markColumn < 5 && GHOST_MARK[row].charAt(markColumn) == 'X') {
                     // Brighter along the "?", fading from its top to its dot.
                     float a = 0.20F - order * 0.012F;
                     order++;
@@ -1616,6 +1617,8 @@ final class BestPanel {
             return;
         }
         Font font = this.mc.font;
+        // The deck's tray, under everything Vault draws: the Active deck sits in it.
+        this.drawTray(pose, screen, false);
         int columnW = BinderLayout.columnRight(screen);
         int x = 6;
         int y = 6;
@@ -1961,7 +1964,7 @@ final class BestPanel {
         this.drawSlotTrim(pose, screen);
         if (this.placement.equals("NONE")) {
             // No Active deck: Vault's deck is switched off (see syncVaultDeck); the tray marks where a deck goes.
-            this.drawTray(pose, screen);
+            this.drawTray(pose, screen, true);
         }
         pose.popPose();
         if (this.listOpen && this.inventoryDecks.size() > 1) {
