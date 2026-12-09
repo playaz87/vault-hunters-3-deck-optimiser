@@ -789,7 +789,8 @@ final class ActiveStrip {
                 font.draw(pose, font.plainSubstrByWidth(deck.captureError != null ? deck.captureError : "Reading the deck...", w), x, y, GREY);
             } else {
                 double nowScore = box.nowScore();
-                this.small(pose, font, "gains vs your Active deck (" + OptimizerOverlay.number(nowScore) + ")", x, y, DIM, w);
+                boolean plain = this.owner.activeIndex() < 0;
+                this.small(pose, font, plain ? "scores (no Active deck)" : "gains vs your Active deck (" + OptimizerOverlay.number(nowScore) + ")", x, y, DIM, w);
                 y += 11;
                 // The rest scrolls (mouse wheel), between here and Apply.
                 Scroller list = box.scroller;
@@ -810,7 +811,9 @@ final class ActiveStrip {
                     font.draw(pose, "#" + i, x, ry, WHITE);
                     String scoreText = OptimizerOverlay.number(score);
                     font.draw(pose, scoreText, x + 78 - font.width(scoreText), ry, WHITE);
-                    font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, ry, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                    if (!plain) {
+                        font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, ry, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                    }
                     final int index = i;
                     this.regions.add(new Region(x - 2, ry - 1, w + 4, ROW, () -> this.pickPreview(index)));
                     if (hover) {
@@ -889,7 +892,10 @@ final class ActiveStrip {
         SearchQueue queue = this.owner.queue();
         int activeIndex = this.owner.activeIndex();
         if (queue == null || activeIndex < 0) {
-            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : "No deck in the slot, none equipped.", w), x, y, GREY);
+            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : "No Active deck.", w), x, y, GREY);
+            if (queue != null) {
+                font.draw(pose, font.plainSubstrByWidth("Click Slot, Curio or Inv.", w), x, y + 11, GREY);
+            }
             this.greyApply(pose, font, x, bottom - 24, w, "No Active deck.", mouseX, mouseY);
             return;
         }
@@ -1212,13 +1218,13 @@ final class ActiveStrip {
         y += 12;
 
         // The list follows the Active deck's stats, else the preview's (no Active deck).
+        // With neither, any read deck type's stats: the weights can be set before a deck is picked.
         Box main = this.active.ready() ? this.active : this.preview.ready() ? this.preview : null;
-        if (main == null) {
-            font.draw(pose, font.plainSubstrByWidth(this.owner.activeIndex() < 0 && this.owner.selectedIndex() < 0
-                ? "No deck to show stats for." : "Reading your deck...", w), x, y, GREY);
+        VaultAdapter.DeckProblem problem = main != null ? main.problem : this.owner.anyProblem();
+        if (problem == null) {
+            font.draw(pose, font.plainSubstrByWidth("Reading the decks...", w), x, y, GREY);
             return;
         }
-        VaultAdapter.DeckProblem problem = main.problem;
         if (problem != this.orderFor) {
             this.orderFor = problem;
             List<String> keys = problem.attributeKeys();

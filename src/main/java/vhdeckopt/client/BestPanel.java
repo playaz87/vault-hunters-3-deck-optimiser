@@ -228,8 +228,14 @@ final class BestPanel {
     private String textScrollFor = "";
     /** Whether the preview's text box was drawn this frame, and where (for the mouse wheel). */
 
-    /** Which of your decks is Active: "slot" (the binder's deck slot), "curio", or "inv:<n>" (the n-th deck in your inventory). */
-    private String activeKey = "slot";
+    /**
+     * Which of your decks is Active: "none", "slot" (the binder's deck slot),
+     * "curio", or "inv:<n>" (the n-th deck in your inventory). Each opening
+     * starts with none; only a click (or a deck put into the binder's slot) picks one.
+     */
+    private String activeKey = "none";
+    /** activeKey as the running search started with it (see tick). */
+    private String activeKeyAtStart = "none";
     /** Where the Active deck actually is (a picked deck may be gone): SLOT, CURIO, INVENTORY or NONE. */
     private String placement = "NONE";
     private VaultAdapter.DeckChoice curioDeck;
@@ -255,8 +261,10 @@ final class BestPanel {
         this.waited = 0;
         this.vaultDeckHidden = false;
         this.columnScroll = 0;
-        // Each time the binder opens, start on the deck in its slot.
-        this.activeKey = "slot";
+        // Each time the binder opens, nothing is Active (Vault's deck in the slot stays hidden) until you pick a deck.
+        this.activeKey = "none";
+        this.activeKeyAtStart = "none";
+        this.placement = "NONE";
         this.listOpen = false;
         this.restartIn = -1;
         this.restartFull = false;
@@ -320,9 +328,19 @@ final class BestPanel {
         if (!sameStacks(now, this.decksSeen)) {
             // Something changed: compare what the decks are (signatures), not their NBT, which
             // Vault rewrites when a deck goes into the binder's slot.
+            String slotBefore = this.signaturesSeen.isEmpty() ? "" : this.signaturesSeen.get(0);
             this.decksSeen = copies(now);
             this.signaturesSeen = signatures(now);
-            if (this.signaturesSeen.equals(this.signaturesAtStart)) {
+            String slotNow = this.signaturesSeen.isEmpty() ? "" : this.signaturesSeen.get(0);
+            if (!slotNow.equals(slotBefore)) {
+                // A deck put into the binder's slot becomes Active; taking the Active one out leaves none.
+                if (!slotNow.isEmpty()) {
+                    this.activeKey = "slot";
+                } else if (this.activeKey.equals("slot")) {
+                    this.activeKey = "none";
+                }
+            }
+            if (this.signaturesSeen.equals(this.signaturesAtStart) && this.activeKey.equals(this.activeKeyAtStart)) {
                 if (!this.restartFull) {
                     this.restartIn = -1;
                 }
@@ -949,10 +967,13 @@ final class BestPanel {
                 this.inventoryDecks.add(choice);
             }
         }
-        // The Active deck: the one you picked, else the binder slot's, else your Curio deck.
+        // The Active deck: the one you picked, if it is still there; never another one in its place.
         VaultAdapter.DeckChoice activeDeck = null;
         this.placement = "NONE";
-        if (this.activeKey.equals("curio") && this.curioDeck != null) {
+        if (this.activeKey.equals("slot") && slotChoice != null) {
+            activeDeck = slotChoice;
+            this.placement = "SLOT";
+        } else if (this.activeKey.equals("curio") && this.curioDeck != null) {
             activeDeck = this.curioDeck;
             this.placement = "CURIO";
         } else if (this.activeKey.startsWith("inv:")) {
@@ -962,13 +983,10 @@ final class BestPanel {
                 this.placement = "INVENTORY";
             }
         }
-        if (activeDeck == null && slotChoice != null) {
-            activeDeck = slotChoice;
-            this.placement = "SLOT";
-        } else if (activeDeck == null && this.curioDeck != null) {
-            activeDeck = this.curioDeck;
-            this.placement = "CURIO";
+        if (activeDeck == null) {
+            this.activeKey = "none";
         }
+        this.activeKeyAtStart = this.activeKey;
         this.coverQueue = null;
         this.coverScroll.offset = 0;
         if (activeDeck != null) {
@@ -1087,7 +1105,8 @@ final class BestPanel {
         return switch (this.placement) {
             case "CURIO" -> BinderLayout.MAGENTA;
             case "INVENTORY" -> BinderLayout.PINK;
-            default -> BinderLayout.CYAN;
+            case "SLOT" -> BinderLayout.CYAN;
+            default -> 0xFF55566A;
         };
     }
 
@@ -1104,10 +1123,15 @@ final class BestPanel {
     /** The Active deck's label: "In binder: ...", "Curio: ...", "Inventory: ...". */
     private String activeLabel() {
         if (this.queue == null || this.active < 0) {
-            return "No deck: put one in the binder's slot.";
+            return "No Active deck: click Slot, Curio or Inv.";
         }
         String label = this.queue.deck(this.active).choice.label();
         return label.startsWith("Equipped: ") ? "Curio: " + label.substring("Equipped: ".length()) : label;
+    }
+
+    /** Whether Vault's own deck (cards and text) is hidden: always, unless the binder slot's deck is the Active one. */
+    private boolean hidesVaultDeck() {
+        return !this.placement.equals("SLOT");
     }
 
     /** Whether the Active deck is drawn over Vault's deck area (it is not the deck in the binder's slot). */
@@ -1134,7 +1158,7 @@ final class BestPanel {
         if (!(this.menu instanceof iskallia.vault.container.CardBinderContainer binder) || screen.getMenu() != this.menu) {
             return;
         }
-        boolean hide = BinderLayout.isPlaced(screen) && this.covers();
+        boolean hide = BinderLayout.isPlaced(screen) && this.hidesVaultDeck();
         if (!hide && !this.vaultDeckHidden) {
             return;
         }
@@ -1152,11 +1176,11 @@ final class BestPanel {
         this.vaultDeckHidden = hide;
     }
 
-    /** Makes a deck Active ("slot", "curio", "inv:<n>"); picking the Active one again goes back to the binder slot's deck. */
+    /** Makes a deck Active ("slot", "curio", "inv:<n>"); picking the Active one again leaves none Active. */
     private void pickActive(String key) {
         OptimizerOverlay.click();
         this.listOpen = false;
-        this.activeKey = key.equals(this.activeKey) ? "slot" : key;
+        this.activeKey = key.equals(this.activeKey) ? "none" : key;
         this.strip.clearPreview();
         // Only the Active deck changed: the deck types keep their results, unless the settings changed too.
         this.start(this.settingsChanged ? null : this.queue);
@@ -1299,7 +1323,7 @@ final class BestPanel {
     /** A trial's gain over your Active deck as it is, as Best's squares show it. */
     Gain trialGain(int index) {
         SearchQueue.Deck activeDeck = this.active >= 0 ? this.queue.deck(this.active) : null;
-        Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
+        Double activeScore = activeDeck == null ? Double.valueOf(Double.NaN) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
         return gain(this.queue.deck(index), activeScore);
     }
 
@@ -1311,6 +1335,20 @@ final class BestPanel {
 
     int activeIndex() {
         return this.active;
+    }
+
+    /** A read deck type's problem (for its list of stats), or null while none is read yet. */
+    VaultAdapter.DeckProblem anyProblem() {
+        if (this.queue == null) {
+            return null;
+        }
+        for (int index : this.squares) {
+            SearchQueue.Deck deck = this.queue.deck(index);
+            if (deck.captured()) {
+                return deck.problem;
+            }
+        }
+        return null;
     }
 
     Weights weights() {
@@ -1508,7 +1546,7 @@ final class BestPanel {
             return;
         }
         SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
-        Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
+        Double activeScore = activeDeck == null ? Double.valueOf(Double.NaN) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
         int selected = this.selectedIndex();
 
         this.drawJeiRow(pose, font, screen, mouseX, mouseY);
@@ -1562,8 +1600,12 @@ final class BestPanel {
         if (!results.isEmpty()) {
             best = Math.max(best, results.get(0).score());
         }
-        double gain = best - activeScore;
         boolean rough = deck.full == null;
+        if (activeScore.isNaN()) {
+            // No Active deck: its best score, not a gain.
+            return new Gain((rough ? "~" : "") + OptimizerOverlay.number(best), rough ? GREY : WHITE, best, rough, true);
+        }
+        double gain = best - activeScore;
         String text = (rough ? "~" : "") + (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain);
         int colour = gain > Shortlist.EPSILON ? (rough ? ROUGH_GREEN : GREEN) : gain < -Shortlist.EPSILON ? (rough ? ROUGH_RED : RED) : GREY;
         return new Gain(text, colour, gain, rough, true);
@@ -1606,8 +1648,13 @@ final class BestPanel {
         if (best == null || activeScore == null) {
             text = "(...)";
         } else {
-            double gain = bestScore(this.queue.deck(best.index())) - activeScore;
-            text = "(" + (this.huntRough(hunt) ? "~" : "") + (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain) + ")";
+            double score = bestScore(this.queue.deck(best.index()));
+            if (activeScore.isNaN()) {
+                text = "(" + (this.huntRough(hunt) ? "~" : "") + OptimizerOverlay.number(score) + ")";
+            } else {
+                double gain = score - activeScore;
+                text = "(" + (this.huntRough(hunt) ? "~" : "") + (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain) + ")";
+            }
         }
         this.small(pose, font, text, sx + SQUARE / 2.0F, sy, best == null ? DIM : CORE_GREEN);
         boolean hover = inside(mouseX, mouseY, sx - 4, sy - 1, SQUARE + 8, 9);
@@ -1664,13 +1711,13 @@ final class BestPanel {
         boolean slotActive = this.placement.equals("SLOT");
         this.deckSquare(pose, x, sy, inSlot, slotActive ? BinderLayout.CYAN : inside(mouseX, mouseY, x, sy, s, s) ? 0xFF9A9AA8 : 0xFF55566A);
         this.small(pose, font, "Slot", x + s / 2.0F, sy + s + 1, slotActive ? BinderLayout.CYAN & 0xFFFFFF : GREY);
-        if (!inSlot.isEmpty() && !slotActive) {
+        if (!inSlot.isEmpty()) {
             this.regions.add(new Region(x, sy, s, s, () -> this.pickActive("slot")));
         }
         if (inside(mouseX, mouseY, x, sy, s, s)) {
             this.tooltip = inSlot.isEmpty() ? List.of(new TextComponent("Binder slot"), new TextComponent("§7No deck in the binder's slot."))
                 : List.of(new TextComponent("In binder: " + inSlot.getHoverName().getString()),
-                    new TextComponent(slotActive ? "§7Your Active deck." : "§7Click to work on this deck."));
+                    new TextComponent(slotActive ? "§7Your Active deck. Click to have none Active." : "§7Click to make it your Active deck."));
         }
         // Curio.
         int cy = top + BinderLayout.CURIO_Y;
@@ -1684,10 +1731,10 @@ final class BestPanel {
         if (inside(mouseX, mouseY, x, cy, s, s)) {
             this.tooltip = this.curioDeck == null ? List.of(new TextComponent("Curio"), new TextComponent("§7No deck in your Curio slot."))
                 : List.of(new TextComponent(this.curioDeck.label().replace("Equipped: ", "Curio: ")),
-                    new TextComponent(curioActive ? "§7Click to go back to the binder slot's deck." : "§7Click to work on this deck."));
+                    new TextComponent(curioActive ? "§7Your Active deck. Click to have none Active." : "§7Click to make it your Active deck."));
         }
-        // Inventory: one deck toggles like Curio; with two or more, a click opens the list, or, when one
-        // of them is Active, goes back to the binder slot's deck (the next click opens the list).
+        // Inventory: one deck toggles like Curio; with two or more, a click opens the list, where the
+        // Active one is marked: pick another to switch, or the marked one again to have none Active.
         int iy = top + BinderLayout.INVENTORY_Y;
         boolean inventoryActive = this.placement.equals("INVENTORY");
         int count = this.inventoryDecks.size();
@@ -1710,20 +1757,16 @@ final class BestPanel {
             this.regions.add(new Region(x, iy, s, s, () -> this.pickActive("inv:0")));
         } else if (count > 1) {
             this.regions.add(new Region(x, iy, s, s, () -> {
-                if (this.placement.equals("INVENTORY")) {
-                    this.pickActive(this.activeKey);
-                } else {
-                    OptimizerOverlay.click();
-                    this.listOpen = !this.listOpen;
-                }
+                OptimizerOverlay.click();
+                this.listOpen = !this.listOpen;
             }));
         }
         if (inside(mouseX, mouseY, x, iy, s, s) && !this.listOpen) {
             this.tooltip = count == 0 ? List.of(new TextComponent("Inventory"), new TextComponent("§7No decks in your inventory."))
                 : count == 1 ? List.of(new TextComponent(this.inventoryDecks.get(0).label()),
-                    new TextComponent(inventoryActive ? "§7Click to go back to the binder slot's deck." : "§7Click to work on this deck."))
+                    new TextComponent(inventoryActive ? "§7Your Active deck. Click to have none Active." : "§7Click to make it your Active deck."))
                 : inventoryActive ? List.of(new TextComponent(this.activeLabel()),
-                    new TextComponent("§7Click to go back to the binder slot's deck,"), new TextComponent("§7then again to pick another."))
+                    new TextComponent("§7Click for the list: pick another, or this one again to have none Active."))
                 : List.of(new TextComponent(count + " decks in your inventory"), new TextComponent("§7Click to pick one."));
         }
 
@@ -1734,12 +1777,6 @@ final class BestPanel {
         GuiComponent.fill(pose, lx, ly, lx + BinderLayout.PREVIEW_W, ly + BinderLayout.NAME_H, colour);
         GuiComponent.fill(pose, lx + 1, ly + 1, lx + BinderLayout.PREVIEW_W - 1, ly + BinderLayout.NAME_H - 1, 0xFF24252E);
         font.draw(pose, font.plainSubstrByWidth(this.activeLabel(), BinderLayout.PREVIEW_W - 8), lx + 4, ly + 3, colour & 0xFFFFFF);
-        if (this.covers()) {
-            this.regions.add(new Region(lx, ly, BinderLayout.PREVIEW_W, BinderLayout.NAME_H, () -> this.pickActive("slot")));
-            if (inside(mouseX, mouseY, lx, ly, BinderLayout.PREVIEW_W, BinderLayout.NAME_H)) {
-                this.tooltip = List.of(new TextComponent(this.activeLabel()), new TextComponent("§7Click to go back to the binder slot's deck."));
-            }
-        }
     }
 
     private void deckSquare(PoseStack pose, int x, int y, ItemStack icon, int edge) {
@@ -1791,6 +1828,22 @@ final class BestPanel {
             }
             pose.popPose();
         }
+        if (this.placement.equals("NONE")) {
+            // No Active deck: Vault's deck is switched off (see syncVaultDeck); its text box is covered by an empty one.
+            int left = screen.getGuiLeft() + BinderLayout.STATS_LEFT;
+            int right = screen.getGuiLeft() + BinderLayout.STATS_RIGHT;
+            int statsTop = BinderLayout.statsTop(screen);
+            int statsBottom = BinderLayout.vaultBottom(screen);
+            RenderSystem.enableDepthTest();
+            pose.pushPose();
+            pose.translate(0.0, 0.0, 310.0);
+            GuiComponent.fill(pose, left, statsTop, right, statsBottom, 0xFF55566A);
+            GuiComponent.fill(pose, left + 1, statsTop + 1, right - 1, statsBottom - 1, 0xFFC6C6C6);
+            GuiComponent.fill(pose, left + 6, statsTop + 6, right - 6, statsBottom - 6, 0xFF8B8B8B);
+            font.draw(pose, "No Active deck.", left + 9, statsTop + 9, WHITE);
+            font.draw(pose, font.plainSubstrByWidth("Click Slot, Curio or Inv.", right - left - 18), left + 9, statsTop + 19, 0xFFE0E0E0);
+            pose.popPose();
+        }
         if (this.listOpen && this.inventoryDecks.size() > 1) {
             int[] list = this.listRect(screen);
             // Over the binder's cards, like the picked deck: depth test on, above their z 200-300.
@@ -1808,7 +1861,7 @@ final class BestPanel {
                 pose.pushPose();
                 pose.translate(0.0, 0.0, 320.0);
                 if (picked || hover) {
-                    GuiComponent.fill(pose, list[0] + 1, ry, list[0] + list[2] - 1, ry + 18, picked ? 0x40B5E04A : 0x20FFFFFF);
+                    GuiComponent.fill(pose, list[0] + 1, ry, list[0] + list[2] - 1, ry + 18, picked ? 0x40FF6B9A : 0x20FFFFFF);
                 }
                 String name = choice.label().replace("Inventory: ", "");
                 font.draw(pose, font.plainSubstrByWidth(name, list[2] - 26), list[0] + 22, ry + 5, picked ? BinderLayout.PINK & 0xFFFFFF : WHITE);
@@ -1834,7 +1887,7 @@ final class BestPanel {
         if (!BinderLayout.isPlaced(screen)) {
             return false;
         }
-        if (this.covers() && inside(mouseX, mouseY, screen.getGuiLeft() + BinderLayout.STATS_LEFT, screen.getGuiTop() + BinderLayout.COVER_TOP,
+        if (this.hidesVaultDeck() && inside(mouseX, mouseY, screen.getGuiLeft() + BinderLayout.STATS_LEFT, screen.getGuiTop() + BinderLayout.COVER_TOP,
             BinderLayout.PREVIEW_W, BinderLayout.VAULT_BOTTOM - BinderLayout.COVER_TOP)) {
             return true;
         }
@@ -1952,8 +2005,9 @@ final class BestPanel {
 
         if (pick != null) {
             // The Best layouts box is on this deck: show the row picked there.
-            String text = (pick.rough() ? "~" : "") + (pick.gain() >= 0 ? "+" : "") + OptimizerOverlay.number(pick.gain());
-            int colour = pick.gain() > Shortlist.EPSILON ? GREEN : pick.gain() < -Shortlist.EPSILON ? RED : GREY;
+            boolean plain = this.active < 0;
+            String text = (pick.rough() ? "~" : "") + (pick.gain() >= 0 && !plain ? "+" : "") + OptimizerOverlay.number(pick.gain());
+            int colour = plain ? WHITE : pick.gain() > Shortlist.EPSILON ? GREEN : pick.gain() < -Shortlist.EPSILON ? RED : GREY;
             this.drawNameLine(pose, font, screen, icon, name + " #" + pick.number(), GOLD, text, colour, BinderLayout.GOLD);
             this.drawMirror(pose, font, screen, deck.problem, pick.layout(), null, BinderLayout.GOLD, pick.text(), mouseX, mouseY);
             return;
@@ -2197,10 +2251,10 @@ final class BestPanel {
             return y + 10;
         }
         SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
-        String against = activeDeck == null ? "no deck (none in the slot or equipped)" : this.activeDescription();
-        y = this.wrapped(pose, font, new TextComponent("Gain = best layout vs " + against + "."), x, y, columnW - 12, GREY) + 3;
+        y = this.wrapped(pose, font, new TextComponent(activeDeck == null ? "No Active deck: each type's best score, not a gain."
+            : "Gain = best layout vs " + this.activeDescription() + "."), x, y, columnW - 12, GREY) + 3;
 
-        Double activeScore = activeDeck == null ? Double.valueOf(0.0) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
+        Double activeScore = activeDeck == null ? Double.valueOf(Double.NaN) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;
         String activeType = activeDeck == null ? "" : activeDeck.choice.type();
         int selected = this.selectedIndex();
         int base = this.baseIndex();

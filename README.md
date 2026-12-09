@@ -87,7 +87,8 @@ A square for every deck type you have unlocked, in rows by the most sockets a
 deck of that type can have (1 to 3 cores). Each shows what the
 best layout of a fresh deck of that type would gain over your Active deck. A
 dull `~` number is a rough first pass; it turns green (better) or red (worse)
-once the full search is done. A blue dot marks your deck's own type. Hover for
+once the full search is done. A dot marks your Active deck's own type. With no
+Active deck, each square shows its best score instead of a gain. Hover for
 details; the column scrolls when it is taller than the window.
 
 Click a square to **preview** that type: its best layout appears beside the
@@ -108,7 +109,12 @@ Under the binder's deck slot, a square for the deck in the slot (cyan), your
 Curio deck (magenta) and the decks in your inventory (pink, with a list when
 there are two or more). Click one to make it **Active**: it is drawn over the
 binder's deck area, and gains, layouts, stats and Apply all follow it. Click
-it again to go back to the slot's deck.
+it again to have no Active deck. With two or more inventory decks, the list
+marks the Active one: pick another to switch, or the marked one to clear it.
+
+The binder opens with no Active deck, even with a deck in its slot (Vault's
+view of that deck stays hidden until you click it). Putting a deck into the
+slot makes it Active; taking the Active deck out leaves none.
 
 ### The boxes above the decks
 
