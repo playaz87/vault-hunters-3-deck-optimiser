@@ -1213,8 +1213,10 @@ final class BestPanel {
         int statsBottom = BinderLayout.vaultBottom(screen);
         // The deck tray is Vault's frame for the largest deck (9 by 6): 7 out from its first card
         // (y = 108 - 6*18 = 0 from the corner point), so it starts at -7 and ends where the deck area does.
-        recessed(pose, left, gy - 7, right, statsTop - 1);
-        recessed(pose, left, statsTop, right, statsBottom);
+        // Each tray reaches one unit past Vault's deck area and text box into the gaps right of and
+        // under them, so a rim of it shows round the deck: a holder, not just a backing.
+        recessed(pose, left, gy - 7, right + 1, statsTop);
+        recessed(pose, left, statsTop, right + 1, statsBottom);
         int[] bars = {110, 130, 90, 64};
         for (int i = 0; i < bars.length; i++) {
             int by = statsTop + 10 + i * 14;
