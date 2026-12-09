@@ -60,18 +60,19 @@ final class BinderLayout {
     static final int GROUP_BOTTOM = NAME_TOP + NAME_H;
 
     /**
-     * The preview's holder: a slot in the top-left corner of the preview's tray,
-     * where no deck has cards (the 6-tall decks are at most 7 wide, the 9-wide
-     * at most 5 tall, so the first two cells of the top row are always free).
-     * It holds the preview marker. Clear of the strip above (1 unit) and of the
-     * frames of a 7 by 6 deck (to its right) and a 9 by 5 deck (under it).
+     * The preview's tab: the preview tray's top-left corner raised like a folder
+     * tab, where no deck has cards (the 6-tall decks are at most 7 wide, the
+     * 9-wide at most 5 tall, so the first two cells of the top row are always
+     * free). It holds the preview marker in a sunken socket. Clear of the strip
+     * above (1 unit), of a 7-wide deck's frame to its right (3) and of a 9 by 5
+     * deck's frame under the socket (1).
      */
-    static final int HOLDER_X = -303;
-    static final int HOLDER_Y = -17;
-    static final int HOLDER_SIZE = 26;
-    /** The preview marker, in the holder. */
-    static final int MARKER_X = HOLDER_X + 2;
-    static final int MARKER_Y = HOLDER_Y + 2;
+    static final int TAB_LEFT = PREVIEW_LEFT - 1;
+    static final int TAB_RIGHT = -274;
+    static final int TAB_TOP = -17;
+    /** The preview marker, in the tab's socket. */
+    static final int MARKER_X = -301;
+    static final int MARKER_Y = -13;
     static final int MARKER_SIZE = 22;
     /**
      * Your decks, under the binder's deck slot and on down beside the inventory:

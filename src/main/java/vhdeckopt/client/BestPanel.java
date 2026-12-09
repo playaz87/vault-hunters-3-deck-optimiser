@@ -1215,11 +1215,11 @@ final class BestPanel {
      * "?" in the grid (mark).
      */
     private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen, boolean mark) {
-        this.drawTray(pose, screen, 0, mark);
+        this.drawTray(pose, screen, 0, mark, false);
     }
 
     /** A tray, dx across from the Active deck's: 0 for it, the preview's offset for the preview's. */
-    private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen, int dx, boolean mark) {
+    private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen, int dx, boolean mark, boolean tab) {
         int gx = screen.getGuiLeft() + dx;
         int gy = screen.getGuiTop();
         int left = gx + BinderLayout.STATS_LEFT;
@@ -1242,6 +1242,10 @@ final class BestPanel {
         int order = 0;
         for (int row = 0; row < 6; row++) {
             for (int column = 0; column < 9; column++) {
+                if (tab && row == 0 && column < 2) {
+                    // Under the tab: no deck has cards there.
+                    continue;
+                }
                 int cx = gx + 42 - 9 * CELL + column * CELL - 1;
                 int cy = gy + 108 - 6 * CELL + row * CELL - 1;
                 int markColumn = column - 2;
@@ -2227,15 +2231,29 @@ final class BestPanel {
      * "?" in the grid, the holder empty, and "No preview" on the name line.
      */
     private void drawPreviewTray(PoseStack pose, AbstractContainerScreen<?> screen, boolean previewing, int mouseX, int mouseY) {
-        this.drawTray(pose, screen, BinderLayout.PREVIEW_LEFT - BinderLayout.STATS_LEFT, !previewing);
-        int hx = screen.getGuiLeft() + BinderLayout.HOLDER_X;
-        int hy = screen.getGuiTop() + BinderLayout.HOLDER_Y;
-        int hs = BinderLayout.HOLDER_SIZE;
-        GuiComponent.fill(pose, hx, hy, hx + hs, hy + hs, 0xFF55566A);
-        GuiComponent.fill(pose, hx + 1, hy + 1, hx + hs - 1, hy + hs - 1, 0xFF1C1D24);
+        this.drawTray(pose, screen, BinderLayout.PREVIEW_LEFT - BinderLayout.STATS_LEFT, !previewing, true);
+        // The tab: the tray's top-left corner raised, its edges running up and round (dark top and
+        // left, light right), the tray's own top edge taken out under it so the two are one shape.
+        int gx = screen.getGuiLeft();
+        int gy = screen.getGuiTop();
+        int l = gx + BinderLayout.TAB_LEFT;
+        int r = gx + BinderLayout.TAB_RIGHT;
+        int t = gy + BinderLayout.TAB_TOP;
+        int trayTop = gy - 8;
+        GuiComponent.fill(pose, l, t, r, trayTop + 2, 0xFF1C1D24);
+        GuiComponent.fill(pose, l, t, r, t + 2, 0xFF0B0B0F);
+        GuiComponent.fill(pose, l, t, l + 2, trayTop + 2, 0xFF0B0B0F);
+        GuiComponent.fill(pose, r - 2, t, r, trayTop + 2, 0xFF3A3B46);
+        // Its socket, sunk like Vault's slots, for the marker.
+        int sx = gx + BinderLayout.MARKER_X - 1;
+        int sy = gy + BinderLayout.MARKER_Y - 1;
+        int ss = BinderLayout.MARKER_SIZE + 2;
+        GuiComponent.fill(pose, sx, sy, sx + ss, sy + ss, 0xFF3A3B46);
+        GuiComponent.fill(pose, sx, sy, sx + ss - 1, sy + ss - 1, 0xFF0B0B0F);
+        GuiComponent.fill(pose, sx + 1, sy + 1, sx + ss - 1, sy + ss - 1, 0xFF15161C);
         if (!previewing) {
             this.drawNameLine(pose, this.mc.font, screen, ItemStack.EMPTY, "No preview", GREY, "", GREY, 0xFF55566A);
-            if (inside(mouseX, mouseY, hx, hy, hs, hs)) {
+            if (inside(mouseX, mouseY, sx, sy, ss, ss)) {
                 this.tooltip = List.of(new TextComponent("No preview"),
                     new TextComponent("§7Pick a deck type in Best, or a layout in the Preview or Active box."));
             }
