@@ -47,8 +47,13 @@ final class BinderLayout {
     static final int PREVIEW_W = STATS_RIGHT - STATS_LEFT;
     static final int PREVIEW_LEFT = STATS_LEFT - GAP - PREVIEW_W;
     static final int PREVIEW_RIGHT = STATS_LEFT - GAP;
-    /** The bottom of the strip above (stats, layouts): clear of the tallest deck's frame (6 tall). */
-    static final int STRIP_BOTTOM = VAULT_TOP - GAP;
+    /**
+     * The bottom of the strip above (stats, layouts), one line for all three
+     * boxes: one unit above the binder's selected page tab, the highest thing in
+     * the row (measured in game at about 17 above the corner point; the tallest
+     * deck's frame starts lower, at 7 above).
+     */
+    static final int STRIP_BOTTOM = -18;
     /** The name line under both stats boxes. */
     static final int NAME_TOP = VAULT_BOTTOM + 2;
     static final int NAME_H = 14;
