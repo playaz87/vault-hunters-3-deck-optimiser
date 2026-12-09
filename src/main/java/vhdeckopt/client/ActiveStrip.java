@@ -950,7 +950,7 @@ final class ActiveStrip {
                 // The rows below your deck from here.
                 int dy = list.place(ROW);
                 if (dy != Scroller.NONE) {
-                    font.draw(pose, box.betterCount == 0 ? "Already the best found. The next best:" : "Below yours:", x, dy, GREY);
+                    font.draw(pose, font.plainSubstrByWidth(box.betterCount == 0 ? "Yours is best. Next best:" : "Below yours:", w), x, dy, GREY);
                 }
             }
             int ry = list.place(ROW);
