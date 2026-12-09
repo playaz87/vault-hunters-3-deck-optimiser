@@ -205,6 +205,14 @@ final class BestPanel {
     private long mixesNanos;
     /** What the preview shows: "type:<id>" or "core:<label>" ("" for none); kept across searches. */
     private String selectedKey = "";
+    /**
+     * The gold deck is picked but not in the preview spot: its holder was
+     * clicked, or an Active layout shown there ended. It comes back only when
+     * clicked again (its square in Best, a Preview layouts row, its cores).
+     */
+    private boolean goldHidden;
+    /** Whether the preview spot showed an Active layout last frame (see render). */
+    private boolean hadLayoutPreview;
     private String message;
 
     // The previewed layout and its text, rebuilt only when its results change.
@@ -270,6 +278,8 @@ final class BestPanel {
         this.activeKey = "none";
         this.activeKeyAtStart = "none";
         this.placement = "NONE";
+        this.goldHidden = false;
+        this.hadLayoutPreview = false;
         this.listOpen = false;
         this.restartIn = -1;
         this.restartFull = false;
@@ -840,7 +850,7 @@ final class BestPanel {
         OptimizerOverlay.click();
         this.selectedKey = this.key(typeIndex);
         this.goldCores = new ArrayList<>(combo.cores());
-        this.strip.clearPreview();
+        this.showGold();
     }
 
     private static List<ItemStack> copies(List<ItemStack> stacks) {
@@ -1380,7 +1390,12 @@ final class BestPanel {
         OptimizerOverlay.click();
         String key = this.key(index);
         if (key.equals(this.selectedKey)) {
-            this.unselect();
+            // The picked one: shown again if it was hidden (or an Active layout had the spot), else unpicked.
+            if (this.goldHidden || this.strip.preview() != null) {
+                this.showGold();
+            } else {
+                this.unselect();
+            }
             return;
         }
         this.selectedKey = key;
@@ -1389,13 +1404,26 @@ final class BestPanel {
         if (this.goldCores.size() > sockets) {
             this.goldCores = new ArrayList<>(this.goldCores.subList(0, sockets));
         }
-        this.strip.clearPreview();
+        this.showGold();
     }
 
     /** No gold deck: nothing in the preview from Best, its cores gone too. */
     private void unselect() {
         this.selectedKey = "";
         this.goldCores = new ArrayList<>();
+        this.goldHidden = false;
+    }
+
+    /** The gold deck into the preview spot (over any Active layout there): it was just clicked. */
+    void showGold() {
+        this.goldHidden = false;
+        this.hadLayoutPreview = false;
+        this.strip.clearPreview();
+    }
+
+    /** The gold deck's holder clicked: out of the preview spot, still picked, ready to come back. */
+    private void hideGold() {
+        this.goldHidden = true;
     }
 
     /**
@@ -1430,7 +1458,7 @@ final class BestPanel {
         }
         OptimizerOverlay.click();
         this.goldCores = cores;
-        this.strip.clearPreview();
+        this.showGold();
     }
 
     /** A socket of the gold deck clicked: its core comes out. */
@@ -1440,7 +1468,7 @@ final class BestPanel {
             List<ItemStack> cores = new ArrayList<>(this.goldCores);
             cores.remove(socket);
             this.goldCores = cores;
-            this.strip.clearPreview();
+            this.showGold();
         }
     }
 
@@ -1692,10 +1720,16 @@ final class BestPanel {
         this.strip.render(pose, screen, mouseX, mouseY);
         // The preview spot: an Active layout picked last, else the gold deck.
         ActiveStrip.LayoutPreview layoutPreview = this.strip.preview();
-        this.drawPreviewTray(pose, screen, layoutPreview != null || selected >= 0, mouseX, mouseY);
+        if (this.hadLayoutPreview && layoutPreview == null) {
+            // An Active layout left the spot (hidden, unpicked, or its deck no longer Active): nothing takes its place.
+            this.goldHidden = true;
+        }
+        this.hadLayoutPreview = layoutPreview != null;
+        boolean showGold = selected >= 0 && !this.goldHidden;
+        this.drawPreviewTray(pose, screen, layoutPreview != null || showGold, mouseX, mouseY);
         if (layoutPreview != null) {
             this.drawLayoutPreview(pose, font, screen, layoutPreview, mouseX, mouseY);
-        } else if (selected >= 0) {
+        } else if (showGold) {
             this.drawTypePreview(pose, font, screen, queue, queue.deck(selected), this.previewIcon(selected), this.previewName(selected),
                 activeScore, mouseX, mouseY);
         }
@@ -2133,7 +2167,7 @@ final class BestPanel {
             pick = null;
         }
         this.scrollFor(this.selectedKey + (pick == null ? "" : "#" + pick.number()));
-        this.drawMarker(pose, screen, icon, BinderLayout.GOLD, "Previewing " + name, this::unselect, mouseX, mouseY);
+        this.drawMarker(pose, screen, icon, BinderLayout.GOLD, "Previewing " + name, this::hideGold, mouseX, mouseY);
 
         if (pick != null) {
             // The Best layouts box is on this deck: show the row picked there.

@@ -457,9 +457,8 @@ final class ActiveStrip {
     private void pickPreview(int index) {
         if (index > 0) {
             this.preview.selected = index;
-            // The preview spot goes back to the gold deck.
-            this.active.selected = 0;
-            this.selectedPlan = -1;
+            // The preview spot goes back to the gold deck, shown again if it was hidden.
+            this.owner.showGold();
         }
     }
 
