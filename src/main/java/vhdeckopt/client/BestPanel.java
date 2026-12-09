@@ -2095,11 +2095,11 @@ final class BestPanel {
     }
 
     static List<Component> kennyTooltip() {
+        // No spoilers before the click; once in it, what it is and the way back.
         return ClientHooks.blind()
             ? List.of(new TextComponent("Blind-o mode: on"), new TextComponent("§7Vault's binder alone, at GUI scale 4."),
-                new TextComponent("§7Click to go back to the optimiser."))
-            : List.of(new TextComponent("Blind-o mode"), new TextComponent("§7Click for Vault's binder alone, at GUI scale 4"),
-                new TextComponent("§7(the optimiser hidden). Click Kenny again to come back."));
+                new TextComponent("§7Click Kenny to go back to the optimiser."))
+            : List.of(new TextComponent("Blind-o mode"));
     }
 
     private void drawJeiRow(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
