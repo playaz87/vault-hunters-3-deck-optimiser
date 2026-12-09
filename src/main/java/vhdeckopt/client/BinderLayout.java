@@ -237,16 +237,22 @@ final class BinderLayout {
     /** The GUI scale everything here is laid out for. */
     static final int BINDER_SCALE = 3;
 
+    /**
+     * The narrowest the Best column may be: its rows wrap and it scrolls, and
+     * the Betterer tab drops under Best when the two do not fit side by side.
+     */
+    static final int BEST_MIN = 104;
+
     /** Whether a screen this big (in GUI units) has room for the whole layout. */
     static boolean fits(int width, int height) {
         int left = width - MARGIN - VAULT_RIGHT;
         int top = height - JEI_ROW - GROUP_BOTTOM;
-        return left + PREVIEW_LEFT >= 120 && top + VAULT_TOP >= 60;
+        return left + PREVIEW_LEFT >= BEST_MIN && top + VAULT_TOP >= 60;
     }
 
     /** The smallest window, in pixels, the layout fits at BINDER_SCALE: {width, height}. */
     static int[] minimumPixels() {
-        int width = 120 - PREVIEW_LEFT + MARGIN + VAULT_RIGHT;
+        int width = BEST_MIN - PREVIEW_LEFT + MARGIN + VAULT_RIGHT;
         int height = 60 - VAULT_TOP + JEI_ROW + GROUP_BOTTOM;
         return new int[]{width * BINDER_SCALE, height * BINDER_SCALE};
     }

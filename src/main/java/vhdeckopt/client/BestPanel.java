@@ -1667,11 +1667,16 @@ final class BestPanel {
         int x = 6;
         int y = 6;
 
-        // Tabs: Best, and Betterer for later.
+        // Tabs: Best, and Betterer for later (under Best when the column is too narrow for both).
         this.tab(pose, font, x, y, 44, "Best", true);
-        this.tab(pose, font, x + 48, y, 56, "Betterer", false);
-        if (x + 110 + font.width("(later)") <= columnW - 4) {
-            font.draw(pose, "(later)", x + 110, y + 4, DIM);
+        int bx = x + 48;
+        if (bx + 56 > columnW - 4) {
+            bx = x;
+            y += 22;
+        }
+        this.tab(pose, font, bx, y, 56, "Betterer", false);
+        if (bx + 62 + font.width("(later)") <= columnW - 4) {
+            font.draw(pose, "(later)", bx + 62, y + 4, DIM);
         }
         y += 22;
 
