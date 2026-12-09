@@ -2080,6 +2080,10 @@ final class BestPanel {
      * with its new cards. Status: hover to read what has been read
      * and how far the search has got.
      */
+    /** Kenny's face (from his skin: the 8 by 8 face with its hat layer), for the JEI row. */
+    private static final net.minecraft.resources.ResourceLocation KENNY =
+        new net.minecraft.resources.ResourceLocation(vhdeckopt.VhDeckOptimizer.MOD_ID, "textures/gui/kenny.png");
+
     private void drawJeiRow(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
         int s = BinderLayout.DEV_H;
         int y = screen.height - BinderLayout.JEI_ROW + 5;
@@ -2119,6 +2123,16 @@ final class BestPanel {
         if (statusHover) {
             this.tooltip = this.strip.statusLines();
         }
+        // Kenny, left of the old panel's button.
+        int kx = BinderLayout.devX(screen) - 4 - s;
+        GuiComponent.fill(pose, kx, y, kx + s, y + s, 0xFF9A9AA8);
+        GuiComponent.fill(pose, kx + 1, y + 1, kx + s - 1, y + s - 1, 0xFF24252E);
+        com.mojang.blaze3d.systems.RenderSystem.setShader(net.minecraft.client.renderer.GameRenderer::getPositionTexShader);
+        com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+        com.mojang.blaze3d.systems.RenderSystem.setShaderTexture(0, KENNY);
+        GuiComponent.blit(pose, kx + 1, y + 1, s - 2, s - 2, 0.0F, 0.0F, 8, 8, 8, 8);
+        this.regions.add(new Region(kx, y, s, s, () -> {
+        }));
         // How many layouts the Preview and Active boxes list: 3 or 5.
         int rx = sx + s + 4;
         int rows = this.weights.layoutRows;
