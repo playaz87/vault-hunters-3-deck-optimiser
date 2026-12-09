@@ -1421,9 +1421,14 @@ final class BestPanel {
         this.strip.clearPreview();
     }
 
-    /** The gold deck's holder clicked: out of the preview spot, still picked, ready to come back. */
-    private void hideGold() {
+    /** The gold deck's holder (or its shown Preview layouts row) clicked: out of the preview spot, still picked, ready to come back. */
+    void hideGold() {
         this.goldHidden = true;
+    }
+
+    /** Whether the gold deck is what the preview spot shows. */
+    boolean goldShown() {
+        return !this.selectedKey.isEmpty() && !this.goldHidden && this.strip.preview() == null;
     }
 
     /**
@@ -2232,7 +2237,7 @@ final class BestPanel {
             this.drawNameLine(pose, this.mc.font, screen, ItemStack.EMPTY, "No preview", GREY, "", GREY, 0xFF55566A);
             if (inside(mouseX, mouseY, hx, hy, hs, hs)) {
                 this.tooltip = List.of(new TextComponent("No preview"),
-                    new TextComponent("§7Pick a deck type in Best, or a layout in the Active box."));
+                    new TextComponent("§7Pick a deck type in Best, or a layout in the Preview or Active box."));
             }
         }
     }

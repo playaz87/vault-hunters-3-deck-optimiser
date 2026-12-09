@@ -455,6 +455,11 @@ final class ActiveStrip {
     }
 
     private void pickPreview(int index) {
+        if (index > 0 && index == this.preview.selected && this.owner.goldShown()) {
+            // The shown row again: out of the preview spot, as with an Active layout (still picked, to come back).
+            this.owner.hideGold();
+            return;
+        }
         if (index > 0) {
             this.preview.selected = index;
             // The preview spot goes back to the gold deck, shown again if it was hidden.
