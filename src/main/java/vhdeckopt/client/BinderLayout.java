@@ -30,13 +30,14 @@ import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
  * - the binder's deck slot: 221 to 251 across
  *
  * Our preview marker and Your decks sit at 228 to 250 across (above and
- * under the deck slot), so the group ends at 255.
+ * under the deck slot), and the Active toggle at 254 to 268, so the group
+ * ends at 271.
  */
 final class BinderLayout {
     /** Vault's extent, from the corner point. */
     static final int VAULT_TOP = -18;
     static final int VAULT_BOTTOM = 205;
-    static final int VAULT_RIGHT = 255;
+    static final int VAULT_RIGHT = 271;
     static final int STATS_LEFT = -127;
     static final int STATS_RIGHT = 49;
     static final int STATS_TOP = 115;
@@ -46,6 +47,11 @@ final class BinderLayout {
     static final int PREVIEW_W = STATS_RIGHT - STATS_LEFT;
     static final int PREVIEW_LEFT = STATS_LEFT - GAP - PREVIEW_W;
     static final int PREVIEW_RIGHT = STATS_LEFT - GAP;
+    /**
+     * The bottom of the strip above (stats, layouts): clear of the tallest deck's
+     * frame (a 7-tall deck's frame reaches about 20 above the corner point).
+     */
+    static final int STRIP_BOTTOM = VAULT_TOP - GAP - 3;
     /** The name line under both stats boxes. */
     static final int NAME_TOP = VAULT_BOTTOM + 2;
     static final int NAME_H = 14;
@@ -61,8 +67,13 @@ final class BinderLayout {
      */
     static final int DECKS_X = 228;
     static final int SLOT_Y = 44;
-    static final int CURIO_Y = 78;
-    static final int INVENTORY_Y = 112;
+    static final int CURIO_Y = 84;
+    static final int INVENTORY_Y = 124;
+    /** The Active toggle, a tall button in the margin right of Your decks. */
+    static final int TOGGLE_X = 254;
+    static final int TOGGLE_W = 14;
+    static final int TOGGLE_TOP = 13;
+    static final int TOGGLE_BOTTOM = VAULT_BOTTOM;
     static final int DECK_SQUARE = 22;
     /** Vault's deck area and stats box, which a picked Curio or inventory deck is drawn over. */
     static final int COVER_TOP = VAULT_TOP;
@@ -205,11 +216,14 @@ final class BinderLayout {
         int bottom = screen.height - JEI_ROW;
         // The Best column: its content is drawn by BestPanel.
         out.add(new Box(0, 0, previewX - GAP, bottom, null, null, 0xFFFFFFFF, true));
-        out.add(new Box(previewX, 0, screen.width - previewX, top + VAULT_TOP - GAP,
+        out.add(new Box(previewX, 0, screen.width - previewX, top + STRIP_BOTTOM,
             null, null, 0xFFFFFFFF, true));
         // The preview and its name line: drawn by BestPanel when a type is previewed, blank otherwise.
         out.add(new Box(previewX, top + VAULT_TOP, PREVIEW_W, VAULT_BOTTOM - VAULT_TOP, null, null, GOLD, false));
         out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, GOLD, false));
+        // The Active toggle, drawn by BestPanel; kept here so a click on it never reaches Vault
+        // (to Vault it is outside its window, where a click drops what the cursor carries).
+        out.add(new Box(left + TOGGLE_X, top + TOGGLE_TOP, TOGGLE_W, TOGGLE_BOTTOM - TOGGLE_TOP, null, null, CYAN, false));
         // The Active deck's label line: drawn by BestPanel, in the Active deck's colour.
         out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, CYAN, false));
         return out;

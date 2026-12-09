@@ -665,7 +665,7 @@ final class ActiveStrip {
 
     /** The bottom of the strip, just above Vault's page tabs. */
     private int bottom(AbstractContainerScreen<?> screen) {
-        return screen.getGuiTop() + BinderLayout.VAULT_TOP - BinderLayout.GAP;
+        return screen.getGuiTop() + BinderLayout.STRIP_BOTTOM;
     }
 
     // ---- Drawing ----
@@ -897,7 +897,7 @@ final class ActiveStrip {
             if (waiting) {
                 font.draw(pose, font.plainSubstrByWidth(this.owner.waitingWhen(), w), x, y + 11, GREY);
             } else if (queue != null) {
-                font.draw(pose, font.plainSubstrByWidth("Click Slot, Curio or Inv.", w), x, y + 11, GREY);
+                font.draw(pose, font.plainSubstrByWidth("Click Binder, Equipt or Held Deck.", w), x, y + 11, GREY);
             }
             this.greyApply(pose, font, x, bottom - 24, w, this.owner.activeWaiting() ? "Not searched yet: put down what you're carrying." : "No Active deck.", mouseX, mouseY);
             return;

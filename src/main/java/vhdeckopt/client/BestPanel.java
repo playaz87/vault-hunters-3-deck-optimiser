@@ -1160,10 +1160,86 @@ final class BestPanel {
             return "In binder: " + this.waitingWhen();
         }
         if (this.queue == null || this.active < 0) {
-            return "No Active deck: click Slot, Curio or Inv.";
+            return "No Active deck: click Binder, Equipt or Held Deck.";
         }
         String label = this.queue.deck(this.active).choice.label();
         return label.startsWith("Equipped: ") ? "Curio: " + label.substring("Equipped: ".length()) : label;
+    }
+
+    /** The cyan trim on the binder deck slot's three open edges: full when its deck is Active, faint otherwise. */
+    private void drawSlotTrim(PoseStack pose, AbstractContainerScreen<?> screen) {
+        net.minecraft.world.inventory.Slot slot = VaultAdapter.binderDeckSlot(this.menu);
+        if (slot == null) {
+            return;
+        }
+        // Vault's frame round the slot: 7 out from its item on every side.
+        int x0 = screen.getGuiLeft() + slot.x - 7;
+        int y0 = screen.getGuiTop() + slot.y - 7;
+        int x1 = x0 + 30;
+        int y1 = y0 + 30;
+        int colour = this.placement.equals("SLOT") ? BinderLayout.CYAN : 0x805BC8E8;
+        int left = screen.getGuiLeft() + 226;
+        GuiComponent.fill(pose, left, y0 - 1, x1 + 1, y0, colour);
+        GuiComponent.fill(pose, left, y1, x1 + 1, y1 + 1, colour);
+        GuiComponent.fill(pose, x1, y0 - 1, x1 + 1, y1 + 1, colour);
+    }
+
+    /** The "?" drawn in the ghost grid's cells, columns 2 to 6 of 9. */
+    private static final String[] GHOST_MARK = {".XXX.", "X...X", "...X.", "..X..", "..X..", ".....", "..X.."};
+
+    /**
+     * No Active deck: a recessed tray where a deck goes, with a faint 9 by 7
+     * grid on Vault's own card positions (so any deck's cards land on its
+     * cells) and a "?" in it; a second tray, with blank lines, for its text.
+     */
+    private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen) {
+        int gx = screen.getGuiLeft();
+        int gy = screen.getGuiTop();
+        int left = gx + BinderLayout.STATS_LEFT;
+        int right = gx + BinderLayout.STATS_RIGHT;
+        int statsTop = BinderLayout.statsTop(screen);
+        int statsBottom = BinderLayout.vaultBottom(screen);
+        recessed(pose, left, gy + BinderLayout.STRIP_BOTTOM + 2, right, statsTop - 1);
+        recessed(pose, left, statsTop, right, statsBottom);
+        int[] bars = {110, 130, 90, 64};
+        for (int i = 0; i < bars.length; i++) {
+            int by = statsTop + 10 + i * 14;
+            GuiComponent.fill(pose, left + 10, by, left + 10 + bars[i], by + 5, 0xFF2C2D36);
+        }
+        // Vault's card positions for a deck W wide and H tall: x = 42 - W*18 + column*18,
+        // y = 108 - H*18 + row*18 from the corner point (see drawDeck); here W = 9, H = 7.
+        int order = 0;
+        for (int row = 0; row < 7; row++) {
+            for (int column = 0; column < 9; column++) {
+                int cx = gx + 42 - 9 * CELL + column * CELL - 1;
+                int cy = gy + 108 - 7 * CELL + row * CELL - 1;
+                int markColumn = column - 2;
+                boolean mark = markColumn >= 0 && markColumn < 5 && GHOST_MARK[row].charAt(markColumn) == 'X';
+                if (mark) {
+                    // Brighter along the "?", fading from its top to its dot.
+                    float a = 0.20F - order * 0.012F;
+                    order++;
+                    GuiComponent.fill(pose, cx, cy, cx + CELL - 1, cy + CELL - 1, ((int) (a * 0.6F * 255) << 24) | 0xFFFFFF);
+                    int inner = CELL - 3;
+                    for (int line = 0; line < inner; line++) {
+                        float alpha = a * (1.0F - 0.55F * line / (inner - 1));
+                        GuiComponent.fill(pose, cx + 1, cy + 1 + line, cx + CELL - 2, cy + 2 + line, ((int) (alpha * 255) << 24) | 0xFFFFFF);
+                    }
+                } else {
+                    GuiComponent.fill(pose, cx, cy, cx + CELL - 1, cy + CELL - 1, 0x0DFFFFFF);
+                    GuiComponent.fill(pose, cx + 1, cy + 1, cx + CELL - 2, cy + CELL - 2, 0x06FFFFFF);
+                }
+            }
+        }
+    }
+
+    /** A panel sunk into the screen: dark top and left edges, light bottom and right. */
+    private static void recessed(PoseStack pose, int x0, int y0, int x1, int y1) {
+        GuiComponent.fill(pose, x0, y0, x1, y1, 0xFF1C1D24);
+        GuiComponent.fill(pose, x0, y0, x1, y0 + 2, 0xFF0B0B0F);
+        GuiComponent.fill(pose, x0, y0, x0 + 2, y1, 0xFF0B0B0F);
+        GuiComponent.fill(pose, x0, y1 - 2, x1, y1, 0xFF3A3B46);
+        GuiComponent.fill(pose, x1 - 2, y0, x1, y1, 0xFF3A3B46);
     }
 
     /** Whether Vault's own deck (cards and text) is hidden: always, unless the binder slot's deck is the Active one. */
@@ -1747,12 +1823,12 @@ final class BestPanel {
         ItemStack inSlot = VaultAdapter.binderDeck(this.menu);
         boolean slotActive = this.placement.equals("SLOT");
         this.deckSquare(pose, x, sy, inSlot, slotActive ? BinderLayout.CYAN : inside(mouseX, mouseY, x, sy, s, s) ? 0xFF9A9AA8 : 0xFF55566A);
-        this.small(pose, font, "Slot", x + s / 2.0F, sy + s + 1, slotActive ? BinderLayout.CYAN & 0xFFFFFF : GREY);
+        this.label(pose, font, "Binder", "Deck", x + s / 2.0F, sy + s + 1, slotActive ? BinderLayout.CYAN & 0xFFFFFF : GREY);
         if (!inSlot.isEmpty()) {
             this.regions.add(new Region(x, sy, s, s, () -> this.pickActive("slot")));
         }
         if (inside(mouseX, mouseY, x, sy, s, s)) {
-            this.tooltip = inSlot.isEmpty() ? List.of(new TextComponent("Binder slot"), new TextComponent("§7No deck in the binder's slot."))
+            this.tooltip = inSlot.isEmpty() ? List.of(new TextComponent("Binder Deck"), new TextComponent("§7No deck in the binder's slot."))
                 : List.of(new TextComponent("In binder: " + inSlot.getHoverName().getString()),
                     new TextComponent(slotActive ? "§7Your Active deck. Click to have none Active." : "§7Click to make it your Active deck."));
         }
@@ -1761,12 +1837,12 @@ final class BestPanel {
         boolean curioActive = this.placement.equals("CURIO");
         this.deckSquare(pose, x, cy, this.curioDeck == null ? ItemStack.EMPTY : this.curioDeck.icon(),
             curioActive ? BinderLayout.MAGENTA : inside(mouseX, mouseY, x, cy, s, s) ? 0xFF9A9AA8 : 0xFF55566A);
-        this.small(pose, font, "Curio", x + s / 2.0F, cy + s + 1, curioActive ? BinderLayout.MAGENTA & 0xFFFFFF : GREY);
+        this.label(pose, font, "Equipt", "Deck", x + s / 2.0F, cy + s + 1, curioActive ? BinderLayout.MAGENTA & 0xFFFFFF : GREY);
         if (this.curioDeck != null) {
             this.regions.add(new Region(x, cy, s, s, () -> this.pickActive("curio")));
         }
         if (inside(mouseX, mouseY, x, cy, s, s)) {
-            this.tooltip = this.curioDeck == null ? List.of(new TextComponent("Curio"), new TextComponent("§7No deck in your Curio slot."))
+            this.tooltip = this.curioDeck == null ? List.of(new TextComponent("Equipt Deck"), new TextComponent("§7No deck in your Curio slot."))
                 : List.of(new TextComponent(this.curioDeck.label().replace("Equipped: ", "Curio: ")),
                     new TextComponent(curioActive ? "§7Your Active deck. Click to have none Active." : "§7Click to make it your Active deck."));
         }
@@ -1789,7 +1865,7 @@ final class BestPanel {
             font.drawShadow(pose, String.valueOf(count), x + s - 2 - font.width(String.valueOf(count)), iy + s - 9, WHITE);
             pose.popPose();
         }
-        this.small(pose, font, "Inv.", x + s / 2.0F, iy + s + 1, inventoryActive ? BinderLayout.PINK & 0xFFFFFF : GREY);
+        this.label(pose, font, "Held", count > 1 ? "Decks" : "Deck", x + s / 2.0F, iy + s + 1, inventoryActive ? BinderLayout.PINK & 0xFFFFFF : GREY);
         if (count == 1) {
             this.regions.add(new Region(x, iy, s, s, () -> this.pickActive("inv:0")));
         } else if (count > 1) {
@@ -1799,13 +1875,15 @@ final class BestPanel {
             }));
         }
         if (inside(mouseX, mouseY, x, iy, s, s) && !this.listOpen) {
-            this.tooltip = count == 0 ? List.of(new TextComponent("Inventory"), new TextComponent("§7No decks in your inventory."))
+            this.tooltip = count == 0 ? List.of(new TextComponent("Held Deck"), new TextComponent("§7No decks in your inventory."))
                 : count == 1 ? List.of(new TextComponent(this.inventoryDecks.get(0).label()),
                     new TextComponent(inventoryActive ? "§7Your Active deck. Click to have none Active." : "§7Click to make it your Active deck."))
                 : inventoryActive ? List.of(new TextComponent(this.activeLabel()),
                     new TextComponent("§7Click for the list: pick another, or this one again to have none Active."))
                 : List.of(new TextComponent(count + " decks in your inventory"), new TextComponent("§7Click to pick one."));
         }
+
+        this.drawToggle(pose, font, screen, mouseX, mouseY);
 
         // The Active deck's label, under Vault's stats box.
         int lx = left + BinderLayout.STATS_LEFT;
@@ -1865,22 +1943,15 @@ final class BestPanel {
             }
             pose.popPose();
         }
+        RenderSystem.enableDepthTest();
+        pose.pushPose();
+        pose.translate(0.0, 0.0, 310.0);
+        this.drawSlotTrim(pose, screen);
         if (this.placement.equals("NONE")) {
-            // No Active deck: Vault's deck is switched off (see syncVaultDeck); its text box is covered by an empty one.
-            int left = screen.getGuiLeft() + BinderLayout.STATS_LEFT;
-            int right = screen.getGuiLeft() + BinderLayout.STATS_RIGHT;
-            int statsTop = BinderLayout.statsTop(screen);
-            int statsBottom = BinderLayout.vaultBottom(screen);
-            RenderSystem.enableDepthTest();
-            pose.pushPose();
-            pose.translate(0.0, 0.0, 310.0);
-            GuiComponent.fill(pose, left, statsTop, right, statsBottom, 0xFF55566A);
-            GuiComponent.fill(pose, left + 1, statsTop + 1, right - 1, statsBottom - 1, 0xFFC6C6C6);
-            GuiComponent.fill(pose, left + 6, statsTop + 6, right - 6, statsBottom - 6, 0xFF8B8B8B);
-            font.draw(pose, "No Active deck.", left + 9, statsTop + 9, WHITE);
-            font.draw(pose, font.plainSubstrByWidth("Click Slot, Curio or Inv.", right - left - 18), left + 9, statsTop + 19, 0xFFE0E0E0);
-            pose.popPose();
+            // No Active deck: Vault's deck is switched off (see syncVaultDeck); the tray marks where a deck goes.
+            this.drawTray(pose, screen);
         }
+        pose.popPose();
         if (this.listOpen && this.inventoryDecks.size() > 1) {
             int[] list = this.listRect(screen);
             // Over the binder's cards, like the picked deck: depth test on, above their z 200-300.
@@ -2434,6 +2505,48 @@ final class BestPanel {
             y += 10;
         }
         return y;
+    }
+
+    /**
+     * The Active toggle, a tall button in the margin: INACTIVE in grey with no
+     * Active deck; with one, ACTIVE in that deck's colour (the IN faded), and a
+     * click leaves none Active. Clicking it inactive does nothing (yet).
+     */
+    private void drawToggle(PoseStack pose, Font font, AbstractContainerScreen<?> screen, int mouseX, int mouseY) {
+        int x = screen.getGuiLeft() + BinderLayout.TOGGLE_X;
+        int y = screen.getGuiTop() + BinderLayout.TOGGLE_TOP;
+        int w = BinderLayout.TOGGLE_W;
+        int h = BinderLayout.TOGGLE_BOTTOM - BinderLayout.TOGGLE_TOP;
+        boolean on = !this.placement.equals("NONE");
+        int colour = this.activeColour();
+        if (on) {
+            GuiComponent.fill(pose, x, y, x + w, y + h, colour);
+            GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, 0xFF24252E);
+        } else {
+            GuiComponent.fill(pose, x, y, x + w, y + h, 0xFF6A6A72);
+            GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, 0xFF9A9AA2);
+        }
+        String word = "INACTIVE";
+        int pitch = (h - 8) / word.length();
+        int ly = y + (h - pitch * (word.length() - 1) - 8) / 2;
+        for (int i = 0; i < word.length(); i++) {
+            String letter = word.substring(i, i + 1);
+            int letterColour = !on ? 0xFF3A3B46 : i < 2 ? 0x30FFFFFF : colour;
+            font.draw(pose, letter, x + (w - font.width(letter)) / 2.0F + 0.5F, ly + i * pitch, letterColour);
+        }
+        if (on) {
+            this.regions.add(new Region(x, y, w, h, () -> this.pickActive(this.activeKey)));
+        }
+        if (inside(mouseX, mouseY, x, y, w, h)) {
+            this.tooltip = on ? List.of(new TextComponent(this.activeLabel()), new TextComponent("§7Active. Click to have none Active."))
+                : List.of(new TextComponent("No Active deck"), new TextComponent("§7Click Binder, Equipt or Held Deck to pick one."));
+        }
+    }
+
+    /** A two-line label in small text, centred on cx. */
+    private void label(PoseStack pose, Font font, String first, String second, float cx, float y, int colour) {
+        this.small(pose, font, first, cx, y, colour);
+        this.small(pose, font, second, cx, y + 7, colour);
     }
 
     private void small(PoseStack pose, Font font, String text, float cx, float y, int colour) {

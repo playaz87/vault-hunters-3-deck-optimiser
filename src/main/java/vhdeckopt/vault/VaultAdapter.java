@@ -284,6 +284,16 @@ public final class VaultAdapter {
     public static final int WHERE_NOWHERE = Integer.MIN_VALUE;
 
     /** The deck in the binder's deck slot, or ItemStack.EMPTY. */
+    /** The binder's deck slot (its x and y are from the screen's corner point), or null. */
+    public static Slot binderDeckSlot(AbstractContainerMenu menu) {
+        for (Slot slot : menu.slots) {
+            if (slot instanceof CardBinderContainer.CardDeckInputSlot) {
+                return slot;
+            }
+        }
+        return null;
+    }
+
     public static ItemStack binderDeck(AbstractContainerMenu menu) {
         for (Slot slot : menu.slots) {
             if (slot instanceof CardBinderContainer.CardDeckInputSlot && isDeck(slot.getItem())) {
