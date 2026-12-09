@@ -1187,8 +1187,43 @@ final class OptimizerOverlay {
             }
             this.scroll = 0;
         });
+        int cardsX = buttonX + 44;
+        if (inside(mouseX, mouseY, cardsX, TOP - 3, 44, 14)) {
+            tooltip = List.of(new TextComponent("Sort the deck types' cards by how their value depends on where they sit"),
+                new TextComponent("§7Fixed: the same anywhere. Count: how many matching cards the whole deck"),
+                new TextComponent("§7holds. Neighbour: matching cards around it (row, column, and so on)."),
+                new TextComponent("§7Vault-only: Greed, or something we cannot read. No stats: resource cards."),
+                new TextComponent("§7One line per card goes to config/" + CardReport.FILE_NAME + "."));
+        }
+        this.button(pose, cardsX, TOP - 3, 44, "Cards", mouseX, mouseY, () -> {
+            String why = CardReport.make(this.queue);
+            if (why != null) {
+                this.notice = why;
+                this.noticeGood = false;
+            }
+        });
 
         int statusY = TOP + ROW + 3;
+        CardReport cards = CardReport.last();
+        if (cards != null) {
+            StringBuilder line = new StringBuilder("Cards " + cards.cards() + ":");
+            for (String shape : CardReport.SHAPES) {
+                int[] total = cards.total(shape);
+                line.append("  ").append(shape).append(" ").append(total[0]).append(" (").append(total[1]).append(")");
+            }
+            font.draw(pose, font.plainSubstrByWidth(line.toString(), width - 8 - tableX), tableX, statusY, WHITE);
+            if (inside(mouseX, mouseY, tableX, statusY - 1, width - 8 - tableX, ROW)) {
+                tooltip = List.of(new TextComponent("Different cards, with the copies in brackets"),
+                    new TextComponent("§7Fixed and count cards are plain maths; neighbour cards need the"),
+                    new TextComponent("§7cards around them; Vault-only cards need Vault's own scoring."),
+                    new TextComponent("§7Each card is in config/" + CardReport.FILE_NAME + "."));
+            }
+            statusY += ROW;
+            if (cards.error() != null) {
+                font.draw(pose, font.plainSubstrByWidth(cards.error(), width - 8 - tableX), tableX, statusY, RED);
+                statusY += ROW;
+            }
+        }
         if (test == null) {
             font.draw(pose, font.plainSubstrByWidth("Not run yet. Times are for one thread: Best splits each search over its threads.",
                 width - 8 - tableX), tableX, statusY, GREY);

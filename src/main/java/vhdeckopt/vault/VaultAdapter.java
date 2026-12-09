@@ -13,6 +13,8 @@ import iskallia.vault.core.card.CardDeck;
 import iskallia.vault.core.card.CardEntry;
 import iskallia.vault.core.card.CardPos;
 import iskallia.vault.core.card.modifier.card.CardModifier;
+import iskallia.vault.core.card.modifier.card.GearCardModifier;
+import iskallia.vault.core.card.modifier.card.GreedCardModifier;
 import iskallia.vault.core.card.modifier.deck.BountyDeckModifier;
 import iskallia.vault.core.card.modifier.deck.DeckModifier;
 import iskallia.vault.core.card.modifier.deck.ISlotModifier;
@@ -1289,7 +1291,112 @@ public final class VaultAdapter {
         return card.getEntries().isEmpty() ? null : card.writeNbt().orElse(null);
     }
 
-    /** One distinct card; identical cards share a kind and add to its count. */
+    // ---- The dev card report: how each card's value depends on where it sits ----
+
+    /** Gives the same whatever else is in the deck and wherever it sits. */
+    public static final String SHAPE_FIXED = "fixed";
+    /** Depends on how many matching cards the whole deck holds, not where they sit. */
+    public static final String SHAPE_COUNT = "count";
+    /** Depends on matching cards in its row, column, around it and so on. */
+    public static final String SHAPE_NEIGHBOUR = "neighbour";
+    /** Only Vault's own scoring can say (a Greed card, a modifier of another kind, or one we cannot read). */
+    public static final String SHAPE_VAULT = "vault-only";
+    /** Gives no stats (resource and task cards, say). */
+    public static final String SHAPE_NONE = "no stats";
+
+    /**
+     * A card's shape for the card report: which of the SHAPE_ kinds it is, and
+     * what decided it (for example "scaler: ROW, COLUMN").
+     */
+    public record CardShape(String shape, String detail, int tier) {
+    }
+
+    /**
+     * Reads a card's entries the way Vault scores them (CardEntry.getSnapshotAttributes):
+     * a condition and a scaler, each a list of filters for the card's tier.
+     * A filter with no neighbour types counts over the whole deck; one with
+     * neighbour types counts around the card. Greed changes other cards'
+     * values by position, so it is Vault-only.
+     */
+    public static CardShape cardShape(ItemStack stack) {
+        if (!isCard(stack)) {
+            return new CardShape(SHAPE_NONE, "not a card", 0);
+        }
+        int tier = 0;
+        try {
+            Card card = CardItem.getCard(stack);
+            tier = card.getTier();
+            boolean stats = false;
+            boolean count = false;
+            boolean neighbour = false;
+            boolean vault = false;
+            List<String> details = new ArrayList<>();
+            for (CardEntry entry : card.getEntries()) {
+                CardModifier<?> modifier = entry.getModifier();
+                if (modifier == null) {
+                    continue;
+                }
+                if (modifier instanceof GreedCardModifier) {
+                    vault = true;
+                    details.add("greed");
+                    continue;
+                }
+                if (modifier.getSnapshotAttributes(tier).isEmpty()) {
+                    continue;
+                }
+                stats = true;
+                if (!(modifier instanceof GearCardModifier)) {
+                    vault = true;
+                    details.add(modifier.getClass().getSimpleName());
+                    continue;
+                }
+                for (Object property : new Object[]{entry.getCondition(), entry.getScaler()}) {
+                    if (property == null) {
+                        continue;
+                    }
+                    String name = property == entry.getCondition() ? "condition" : "scaler";
+                    List<?> filters = tierFilters(property, tier);
+                    if (filters == null) {
+                        vault = true;
+                        details.add(name + ": unreadable");
+                        continue;
+                    }
+                    for (Object filter : filters) {
+                        java.lang.reflect.Field field = filter.getClass().getDeclaredField("neighborFilter");
+                        field.setAccessible(true);
+                        Set<?> around = (Set<?>) field.get(filter);
+                        if (around == null) {
+                            count = true;
+                            details.add(name + ": whole deck");
+                        } else {
+                            neighbour = true;
+                            details.add(name + ": " + around.stream().map(String::valueOf).sorted()
+                                .collect(java.util.stream.Collectors.joining(" ")));
+                        }
+                    }
+                }
+            }
+            String shape = vault ? SHAPE_VAULT : neighbour ? SHAPE_NEIGHBOUR : count ? SHAPE_COUNT : stats ? SHAPE_FIXED : SHAPE_NONE;
+            return new CardShape(shape, String.join("; ", details), tier);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return new CardShape(SHAPE_VAULT, "unreadable: " + e, tier);
+        }
+    }
+
+    /** A scaler's or condition's filters for this tier (its private filters map, read as Vault does), or null. */
+    private static List<?> tierFilters(Object property, int tier) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = property.getClass().getDeclaredField("filters");
+        field.setAccessible(true);
+        Object map = field.get(property);
+        if (!(map instanceof Map<?, ?>)) {
+            return null;
+        }
+        @SuppressWarnings("unchecked")
+        Map<Integer, List<?>> filters = (Map<Integer, List<?>>) map;
+        return CardEntry.getForTier(filters, tier).orElse(List.of());
+    }
+
+        /** One distinct card; identical cards share a kind and add to its count. */
     private static final class Kind {
         final ItemStack stack;
         final CompoundTag key;
