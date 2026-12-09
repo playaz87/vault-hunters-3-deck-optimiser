@@ -54,7 +54,6 @@ final class ActiveStrip {
     private static final int ORANGE = 0xFFA040;
     private static final int GOLD = BinderLayout.GOLD & 0xFFFFFF;
     private static final int ROW = 11;
-    private static final int MAX_LAYOUTS = 3;
     private static final int KEY_ESCAPE = 256;
     private static final int KEY_ENTER = 257;
     private static final int KEY_KEYPAD_ENTER = 335;
@@ -255,15 +254,15 @@ final class ActiveStrip {
                         entries.add(new Shortlist.Entry<>(layout, this.scoring.score(this.evaluator.totals(layout)), changes(layout, now)));
                     }
                     if (this.gold) {
-                        Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, MAX_LAYOUTS);
+                        Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, ActiveStrip.this.layoutRows());
                         this.hiddenTies = outcome.hiddenTies();
                         for (int[] layout : outcome.better()) {
                             this.views.add(view(this.evaluator, this.problem, layout));
                         }
                     } else {
-                        // Your deck: always MAX_LAYOUTS rows when found, the better ones first, then the
+                        // Your deck: always layoutRows() rows when found, the better ones first, then the
                         // closest below yours (to step back to, or compare), as Apply can use any of them.
-                        Shortlist.Filled<int[]> filled = Shortlist.fill(currentScore, entries, MAX_LAYOUTS);
+                        Shortlist.Filled<int[]> filled = Shortlist.fill(currentScore, entries, ActiveStrip.this.layoutRows());
                         this.hiddenTies = filled.hiddenTies();
                         this.betterCount = filled.better().size();
                         for (int[] layout : filled.better()) {
@@ -444,6 +443,17 @@ final class ActiveStrip {
         ItemStack icon = queue == null || this.owner.activeIndex() < 0 ? ItemStack.EMPTY : queue.deck(this.owner.activeIndex()).choice.icon();
         return new LayoutPreview(box.problem, view.layout(), box.problem.current(), box.text, icon, box.selected, gain, view.changes(),
             "Layout #" + box.selected);
+    }
+
+    /** How many layouts the Preview and Active boxes list (3 or 5). */
+    private int layoutRows() {
+        return this.owner.weights().layoutRows;
+    }
+
+    /** The number of layouts to list changed: both boxes rebuild their rows. */
+    void layoutRowsChanged() {
+        this.active.shownVersion = -1;
+        this.preview.shownVersion = -1;
     }
 
     /** Hides the Active layout or plan in the preview spot (a deck type was picked, or the marker clicked). */

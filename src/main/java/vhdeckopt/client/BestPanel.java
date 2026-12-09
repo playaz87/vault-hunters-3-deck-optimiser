@@ -2119,6 +2119,25 @@ final class BestPanel {
         if (statusHover) {
             this.tooltip = this.strip.statusLines();
         }
+        // How many layouts the Preview and Active boxes list: 3 or 5.
+        int rx = sx + s + 4;
+        int rows = this.weights.layoutRows;
+        boolean rowsHover = inside(mouseX, mouseY, rx, y, s, s);
+        GuiComponent.fill(pose, rx, y, rx + s, y + s, rowsHover ? 0xFFFFFFFF : 0xFF9A9AA8);
+        GuiComponent.fill(pose, rx + 1, y + 1, rx + s - 1, y + s - 1, rowsHover ? 0xFF4A4E60 : 0xFF24252E);
+        String count = String.valueOf(rows);
+        font.draw(pose, count, rx + (s - font.width(count)) / 2.0F + 0.5F, y + 5, WHITE);
+        this.regions.add(new Region(rx, y, s, s, () -> {
+            OptimizerOverlay.click();
+            this.weights.layoutRows = this.weights.layoutRows == 3 ? 5 : 3;
+            this.weights.save(this.configFile);
+            this.strip.layoutRowsChanged();
+        }));
+        if (rowsHover) {
+            this.tooltip = List.of(new TextComponent("Layouts listed: " + rows),
+                new TextComponent("§7How many layouts the Preview and Active boxes show."),
+                new TextComponent("§7Click for " + (rows == 3 ? 5 : 3) + "."));
+        }
     }
 
     private List<Component> squareTooltip(int index, SearchQueue.Deck deck, Gain gain, SearchQueue.Deck activeDeck, boolean selected) {

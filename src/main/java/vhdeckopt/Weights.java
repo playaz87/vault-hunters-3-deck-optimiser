@@ -42,6 +42,8 @@ public final class Weights {
      * cards. Off by default: Apply cannot take cards out of another deck.
      */
     public boolean useOtherDecks = false;
+    /** How many layouts the Preview and Active boxes list: 3 or 5 (the toggle in the JEI row). */
+    public int layoutRows = 3;
     /** A deck with a Bounty core keeps the resource cards it needs (on), or the search ignores the condition (off). */
     public boolean aimForBounty = true;
     /**
@@ -139,6 +141,7 @@ public final class Weights {
         loaded.restarts = Math.max(0, loaded.restarts);
         loaded.quickIterations = Math.max(100, loaded.quickIterations);
         loaded.threads = Math.max(0, loaded.threads);
+        loaded.layoutRows = loaded.layoutRows == 5 ? 5 : 3;
         return loaded;
     }
 
