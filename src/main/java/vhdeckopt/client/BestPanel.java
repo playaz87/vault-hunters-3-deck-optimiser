@@ -1194,12 +1194,14 @@ final class BestPanel {
     }
 
     /** The "?" drawn in the ghost grid's cells, columns 2 to 6 of 9. */
-    private static final String[] GHOST_MARK = {".XXX.", "X...X", "...X.", "..X..", "..X..", ".....", "..X.."};
+    private static final String[] GHOST_MARK = {".XXX.", "X...X", "...X.", "..X..", ".....", "..X.."};
 
     /**
-     * No Active deck: a recessed tray where a deck goes, with a faint 9 by 7
-     * grid on Vault's own card positions (so any deck's cards land on its
-     * cells) and a "?" in it; a second tray, with blank lines, for its text.
+     * No Active deck: a recessed tray where a deck goes, with a faint grid on
+     * Vault's own card positions (so any deck's cards land on its cells) and a
+     * "?" in it; a second tray, with blank lines, for its text. The grid is
+     * every cell a deck can use (decks.json: at most 9 wide, 6 tall, and the
+     * 6-tall ones at most 7 wide), so 9 by 6 less the top row's first two.
      */
     private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen) {
         int gx = screen.getGuiLeft();
@@ -1216,12 +1218,15 @@ final class BestPanel {
             GuiComponent.fill(pose, left + 10, by, left + 10 + bars[i], by + 5, 0xFF2C2D36);
         }
         // Vault's card positions for a deck W wide and H tall: x = 42 - W*18 + column*18,
-        // y = 108 - H*18 + row*18 from the corner point (see drawDeck); here W = 9, H = 7.
+        // y = 108 - H*18 + row*18 from the corner point (see drawDeck); here W = 9, H = 6.
         int order = 0;
-        for (int row = 0; row < 7; row++) {
+        for (int row = 0; row < 6; row++) {
             for (int column = 0; column < 9; column++) {
+                if (row == 0 && column < 2) {
+                    continue;
+                }
                 int cx = gx + 42 - 9 * CELL + column * CELL - 1;
-                int cy = gy + 108 - 7 * CELL + row * CELL - 1;
+                int cy = gy + 108 - 6 * CELL + row * CELL - 1;
                 int markColumn = column - 2;
                 boolean mark = markColumn >= 0 && markColumn < 5 && GHOST_MARK[row].charAt(markColumn) == 'X';
                 if (mark) {
