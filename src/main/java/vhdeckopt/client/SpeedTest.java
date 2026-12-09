@@ -17,12 +17,14 @@ import vhdeckopt.search.SpeedRun;
 import vhdeckopt.vault.VaultAdapter;
 
 /**
- * The dev speed tests: times a full search of every deck type Best searches,
- * one deck at a time on one thread of its own, while every other search
- * waits (SearchQueue.hold), so the numbers are fair and comparable. Each deck
- * gets the same runs and steps as Best's full search and a fixed seed, so two
- * test runs on the same cards search the same way. Each finished deck adds a
- * line to config/vhdeckopt-speed.csv, and the dev panel lists them.
+ * The dev speed tests: times a full search of every deck type (the dev
+ * panel's previews, the same deck types Best shows; not your own decks or the
+ * core trials), one deck at a time on one thread of its own, while every
+ * other search waits (SearchQueue.hold), so the numbers are fair and
+ * comparable. Each deck gets the panel's runs and steps per full search and a
+ * fixed seed, so two test runs on the same cards search the same way. Each
+ * finished deck adds a line to config/vhdeckopt-speed.csv, and the dev panel
+ * lists them. The test runs its own searches: it uses only the panel's decks.
  *
  * Only one test runs at a time; the last one's results stay for the panel.
  */
@@ -71,26 +73,41 @@ final class SpeedTest {
     }
 
     /**
-     * Starts a test of Best's deck types. Client thread: it makes each deck's
-     * evaluator here. Returns a reason when it cannot start, else null.
+     * Starts a test of the deck types in the dev panel's queue. Client thread:
+     * it makes each deck's evaluator here. Returns a reason when it cannot
+     * start, else null.
      */
-    static String start() {
+    static String start(SearchQueue queue) {
         if (running()) {
             return "A speed test is already running.";
         }
-        SearchQueue queue = ClientHooks.best().queue();
-        List<SearchQueue.Deck> decks = ClientHooks.best().deckTypes();
-        if (queue == null || decks.isEmpty()) {
-            return "Best has not read any deck types yet.";
+        if (queue == null) {
+            return "No decks to test.";
+        }
+        List<SearchQueue.Deck> types = new ArrayList<>();
+        int unread = 0;
+        for (SearchQueue.Deck deck : List.copyOf(queue.decks())) {
+            if (deck.choice.isPreview()) {
+                types.add(deck);
+                if (!deck.captured() && deck.captureError == null) {
+                    unread++;
+                }
+            }
+        }
+        if (types.isEmpty()) {
+            return "No deck types in the deck list.";
+        }
+        if (unread > 0) {
+            return "Still reading the decks: " + unread + " deck " + (unread == 1 ? "type" : "types") + " to go. Try again in a moment.";
         }
         List<Job> jobs = new ArrayList<>();
-        for (SearchQueue.Deck deck : decks) {
-            if (deck.scoring != null) {
+        for (SearchQueue.Deck deck : types) {
+            if (deck.captured() && deck.scoring != null) {
                 jobs.add(new Job(deck.choice.label(), deck.problem, SearchQueue.searchProblem(deck, deck.problem.newEvaluator())));
             }
         }
         if (jobs.isEmpty()) {
-            return "Best has not read any deck types yet.";
+            return "None of the deck types could be read.";
         }
         SpeedTest test = new SpeedTest(jobs.size());
         last = test;

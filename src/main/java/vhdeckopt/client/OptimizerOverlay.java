@@ -1167,17 +1167,19 @@ final class OptimizerOverlay {
             tooltip = running
                 ? List.of(new TextComponent("Stop the test"),
                     new TextComponent("§7The deck it is on is not written. Decks done stay in the file."))
-                : List.of(new TextComponent("Time a full search of every deck type in Best"),
-                    new TextComponent("§7One deck at a time, on one thread, with the same runs and steps"),
-                    new TextComponent("§7as Best and a fixed seed. Best and this panel stop searching"),
-                    new TextComponent("§7while it runs, and carry on after. Closing this panel stops it."),
+                : List.of(new TextComponent("Time a full search of every deck type"),
+                    new TextComponent("§7The blue decks in the list: the deck types Best shows. Not your"),
+                    new TextComponent("§7own decks or the core trials. One deck at a time, on one thread,"),
+                    new TextComponent("§7with the same runs and steps as a full search and a fixed seed."),
+                    new TextComponent("§7This panel stops searching while it runs, and carries on after."),
+                    new TextComponent("§7Closing this panel stops it."),
                     new TextComponent("§7Each deck adds a line to config/" + SpeedTest.FILE_NAME + "."));
         }
         this.button(pose, buttonX, TOP - 3, 40, running ? "Stop" : "Run", mouseX, mouseY, () -> {
             if (SpeedTest.running()) {
                 SpeedTest.stop();
             } else {
-                String why = SpeedTest.start();
+                String why = SpeedTest.start(this.queue);
                 if (why != null) {
                     this.notice = why;
                     this.noticeGood = false;
