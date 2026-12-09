@@ -3,11 +3,17 @@ name: Build
 # Every push and pull request builds the JAR and runs the tests.
 #
 # A push to main (a merged pull request) that changes the mod itself also
-# publishes a GitHub release: the patch number of the latest release goes up by
-# one. Changes to only the workflows, README or licence do not release.
+# publishes a GitHub release. Changes to only the workflows, README or licence
+# do not release.
 #
-# For a minor or major version, push a tag like v1.2.0 by hand: that publishes
-# a release versioned from the tag, and later merges count up from it.
+# The release tag, the version inside the JAR and mod_version in
+# gradle.properties are kept the same:
+#  - A pull request that raises mod_version past the latest release is released
+#    as exactly that version. This is how a minor or major version is made.
+#  - Otherwise the patch number of the latest release goes up by one, and the
+#    release job commits the new mod_version to main; the tag is on that commit.
+#  - A tag pushed by hand, like v1.2.0, is released only if mod_version at that
+#    commit already says 1.2.0.
 on:
   push:
     branches: [main]
@@ -37,13 +43,26 @@ jobs:
       - name: Work out the version
         id: version
         run: |
+          declared=$(grep '^mod_version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
+          if [[ ! "$declared" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=gradle.properties::mod_version '$declared' is not of the form 1.2.3"
+            exit 1
+          fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME"
+            if [[ "$tag" != "v$declared" ]]; then
+              echo "::error file=gradle.properties::Tag $tag does not match mod_version $declared. Set mod_version first, then tag that commit."
+              exit 1
+            fi
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
             if [[ -z "$last" ]]; then
-              tag="v$(grep '^mod_version=' gradle.properties | cut -d= -f2)"
+              tag="v$declared"
+            elif [[ "$declared" != "${last#v}" && "$(printf '%s\n' "$declared" "${last#v}" | sort -V | tail -n 1)" == "$declared" ]]; then
+              # mod_version was raised past the latest release: release that version.
+              tag="v$declared"
             elif [[ -n "$(git diff --name-only "$last" HEAD -- . ':!.github' ':!README.md' ':!LICENSE' ':!.gitignore')" ]]; then
+              # Not raised: one patch up. The release job writes it to gradle.properties.
               IFS=. read -r major minor patch <<< "${last#v}"
               tag="v$major.$minor.$((patch + 1))"
             fi
@@ -69,14 +88,40 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: vhdeckoptimizer
           path: dist
 
+      # When the merge did not set the version itself, write the released
+      # version to gradle.properties on main, so the file and the tag agree.
+      # A push made with the workflow's own token does not start another run.
+      - name: Record the version in gradle.properties
+        id: record
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          version="${TAG#v}"
+          target="$GITHUB_SHA"
+          if [[ "$GITHUB_REF" == refs/heads/main ]] && ! grep -qx "mod_version=$version" gradle.properties; then
+            sed -i "s/^mod_version=.*/mod_version=$version/" gradle.properties
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --quiet -m "Version $version" -- gradle.properties
+            if git push --quiet origin HEAD:main; then
+              target=$(git rev-parse HEAD)
+            else
+              echo "::warning::main moved on before mod_version=$version could be pushed. $TAG is released from $GITHUB_SHA; gradle.properties catches up with the next release."
+            fi
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
-        # On a merge this also creates the tag, at the commit that was built.
-        run: gh release create "$TAG" dist/*.jar --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          TARGET: ${{ steps.record.outputs.target }}
+        # This also creates the tag, at the commit whose mod_version matches it.
+        run: gh release create "$TAG" dist/*.jar --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "$TAG" --generate-notes

@@ -210,15 +210,18 @@ are never part of this repository or of the built mod.
 ## Releases
 
 GitHub Actions builds and tests every push. Merging a change to the mod into
-`main` publishes a release with the JAR attached, one patch version above the
-last release. Changes to only the workflows, README or licence do not release.
+`main` publishes a release with the JAR attached. Changes to only the workflows,
+README or licence do not release.
 
-For a minor or major version, push a tag by hand; later merges count up from it:
+The release tag, the JAR and `mod_version` in `gradle.properties` always carry
+the same version:
 
-```
-git tag v1.2.0
-git push origin v1.2.0
-```
+- For a minor or major version, set `mod_version` in the pull request (or ask
+  for it in the issue when Claude writes the pull request). The merge is
+  released as exactly that version.
+- Otherwise the release is one patch version above the last one. Pull requests
+  written by Claude raise `mod_version` themselves; for any other merge the
+  workflow commits the new `mod_version` to `main` after building.
 
 ## When the pack updates
 
