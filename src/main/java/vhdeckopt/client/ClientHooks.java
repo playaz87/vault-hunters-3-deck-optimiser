@@ -39,6 +39,11 @@ public final class ClientHooks {
     private static OptimizerOverlay overlay;
     /** The Best column and preview, always on while the binder is open (and slid into the corner). */
     private static final BestPanel BEST = new BestPanel(CACHE);
+
+    /** The Best column, for the dev panel's speed tests. */
+    static BestPanel best() {
+        return BEST;
+    }
     /** Where the mouse was this frame, for drawing our boxes (the background event does not carry it). */
     private static int mouseX;
     private static int mouseY;

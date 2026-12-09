@@ -129,6 +129,25 @@ final class SearchQueue {
     private record Unit(Deck deck, boolean full, int restart, VaultAdapter.Evaluator evaluator, Problem problem, int generation) {
     }
 
+    /**
+     * Set while the dev speed tests run: every queue's search threads stop
+     * their runs (to run again later) and take no new work, so the timings are
+     * fair. Queues made while it is set wait too.
+     */
+    private static volatile boolean held;
+    /** Runs going on in every queue, to know when holding has taken effect. */
+    private static final java.util.concurrent.atomic.AtomicInteger RUNNING = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Holds or releases every queue's search threads (see held). Waiting threads look again within 200 ms. */
+    static void hold(boolean on) {
+        held = on;
+    }
+
+    /** Runs going on now, in every queue. */
+    static int runningEverywhere() {
+        return RUNNING.get();
+    }
+
     private final List<Deck> decks = new ArrayList<>();
     private final List<VaultAdapter.DeckChoice> choices;
     private final List<VaultAdapter.Sourced> spare;
@@ -201,6 +220,11 @@ final class SearchQueue {
     /** Runs per full search. */
     int runCount() {
         return this.restarts;
+    }
+
+    /** Steps per run of the full search. */
+    int iterations() {
+        return this.iterations;
     }
 
     List<Deck> decks() {
@@ -524,6 +548,11 @@ final class SearchQueue {
         return Annealer.missingRequired(problem, layout) == 0 && Annealer.groupCount(problem, layout) >= problem.groupMinimum();
     }
 
+    /** A Problem that scores this deck as its searches do, on this evaluator (for the speed tests). */
+    static Problem searchProblem(Deck deck, VaultAdapter.Evaluator evaluator) {
+        return problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum);
+    }
+
     /** A Problem the panel can check required cards against (it never scores). */
     static Problem problem(Deck deck) {
         return problem(deck.problem, null, deck.scoring, deck.required, deck.resourceMinimum);
@@ -638,7 +667,8 @@ final class SearchQueue {
                 this.updateYield();
                 while (unit == null && !this.closed) {
                     try {
-                        this.wait();
+                        // While held, nothing wakes the threads when it ends: look again now and then.
+                        this.wait(held ? 200L : 0L);
                     } catch (InterruptedException e) {
                         return;
                     }
@@ -648,6 +678,7 @@ final class SearchQueue {
                 if (this.closed) {
                     return;
                 }
+                RUNNING.incrementAndGet();
             }
             gaveWay = this.run(unit);
         }
@@ -655,7 +686,7 @@ final class SearchQueue {
 
     /** Guarded by the queue: the most useful piece of work an idle thread can do now, or null. */
     private Unit next() {
-        if (this.closed) {
+        if (this.closed || held) {
             return null;
         }
         Deck focused = this.decks.get(this.focus);
@@ -733,8 +764,14 @@ final class SearchQueue {
         Annealer.Result result = null;
         List<Annealer.Result> merged = null;
         boolean[] gaveWay = {false};
+        // Stopped because the speed tests hold every queue: run again later, like giving way.
+        boolean[] heldOut = {false};
         java.util.function.BooleanSupplier stop = () -> {
             if (this.stale(unit)) {
+                return true;
+            }
+            if (heldOut[0] || held) {
+                heldOut[0] = true;
                 return true;
             }
             if (!gaveWay[0] && this.giveWay(unit)) {
@@ -759,7 +796,7 @@ final class SearchQueue {
             result = Annealer.restart(unit.problem, unit.full ? this.iterations : this.quickIterations,
                 unit.full ? Integer.MAX_VALUE : 1, unit.restart,
                 this.seed + 104729L * deck.index, stop, progress);
-            if (!unit.full && !this.stale(unit) && !gaveWay[0]) {
+            if (!unit.full && !this.stale(unit) && !gaveWay[0] && !heldOut[0]) {
                 merged = Annealer.merge(unit.problem, List.of(result));
             }
         } catch (Throwable t) {
@@ -768,8 +805,8 @@ final class SearchQueue {
 
         List<Annealer.Result> toMerge = null;
         synchronized (this) {
-            if (unit.generation == this.generation && gaveWay[0]) {
-                // Stopped for the focus: run it again later, from the start.
+            if (unit.generation == this.generation && (gaveWay[0] || heldOut[0])) {
+                // Stopped for the focus (or held): run it again later, from the start.
                 if (unit.full) {
                     deck.retry.add(unit.restart);
                     synchronized (deck) {
@@ -825,6 +862,7 @@ final class SearchQueue {
             this.updateYield();
             this.notifyAll();
         }
+        RUNNING.decrementAndGet();
         return gaveWay[0];
     }
 

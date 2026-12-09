@@ -1503,6 +1503,20 @@ final class BestPanel {
         return this.queue;
     }
 
+    /** The deck types (the Best column's squares) that have been read, in decks.json order; for the speed tests. */
+    List<SearchQueue.Deck> deckTypes() {
+        List<SearchQueue.Deck> out = new ArrayList<>();
+        if (this.queue != null) {
+            for (int index : this.squares) {
+                SearchQueue.Deck deck = this.queue.deck(index);
+                if (deck.captured()) {
+                    out.add(deck);
+                }
+            }
+        }
+        return out;
+    }
+
     int activeIndex() {
         return this.active;
     }
