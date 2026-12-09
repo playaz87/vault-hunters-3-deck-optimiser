@@ -1200,8 +1200,7 @@ final class BestPanel {
      * No Active deck: a recessed tray where a deck goes, with a faint grid on
      * Vault's own card positions (so any deck's cards land on its cells) and a
      * "?" in it; a second tray, with blank lines, for its text. The grid is
-     * every cell a deck can use (decks.json: at most 9 wide, 6 tall, and the
-     * 6-tall ones at most 7 wide), so 9 by 6 less the top row's first two.
+     * the largest deck's (decks.json: at most 9 wide and 6 tall), a full 9 by 6.
      */
     private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen) {
         int gx = screen.getGuiLeft();
@@ -1210,7 +1209,9 @@ final class BestPanel {
         int right = gx + BinderLayout.STATS_RIGHT;
         int statsTop = BinderLayout.statsTop(screen);
         int statsBottom = BinderLayout.vaultBottom(screen);
-        recessed(pose, left, gy + BinderLayout.STRIP_BOTTOM + 2, right, statsTop - 1);
+        // The deck tray is Vault's frame for the largest deck (9 by 6): 7 out from its first card
+        // (y = 108 - 6*18 = 0 from the corner point), so it starts at -7 and ends where the deck area does.
+        recessed(pose, left, gy - 7, right, statsTop - 1);
         recessed(pose, left, statsTop, right, statsBottom);
         int[] bars = {110, 130, 90, 64};
         for (int i = 0; i < bars.length; i++) {
@@ -1222,9 +1223,6 @@ final class BestPanel {
         int order = 0;
         for (int row = 0; row < 6; row++) {
             for (int column = 0; column < 9; column++) {
-                if (row == 0 && column < 2) {
-                    continue;
-                }
                 int cx = gx + 42 - 9 * CELL + column * CELL - 1;
                 int cy = gy + 108 - 6 * CELL + row * CELL - 1;
                 int markColumn = column - 2;
