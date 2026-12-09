@@ -64,6 +64,20 @@ class SpeedRunTest {
     }
 
     @Test
+    void theCacheSearchesExactlyAsTheBaselineWithFewerRealScores() {
+        SpeedRun.Stats base = SpeedRun.run(new Simple(), 2000, 3, 7L, () -> false, SpeedRun.Variant.BASELINE);
+        SpeedRun.Stats cache = SpeedRun.run(new Simple(), 2000, 3, 7L, () -> false, SpeedRun.Variant.CACHE);
+        assertEquals(base.bestScore(), cache.bestScore(), 0.0);
+        assertEquals(base.agree(), cache.agree());
+        assertEquals(base.scoreCalls(), cache.scoreCalls());
+        assertEquals(base.distinct(), cache.distinct());
+        // Every repeat came from the cache.
+        assertEquals(base.distinct(), cache.vaultCalls());
+        assertEquals(base.scoreCalls(), base.vaultCalls());
+        assertTrue(cache.vaultCalls() < cache.scoreCalls());
+    }
+
+    @Test
     void stopsWhenCancelled() {
         SpeedRun.Stats stats = SpeedRun.run(new Simple(), 500, 5, 1L, () -> true);
         assertTrue(stats.cancelled());

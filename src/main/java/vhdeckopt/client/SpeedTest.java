@@ -33,10 +33,10 @@ final class SpeedTest {
     static final long SEED = 20261209L;
     static final String FILE_NAME = "vhdeckopt-speed.csv";
     private static final String HEADER = "run,version,variant,deck,slots,kinds,cards,attributes,runs,steps,"
-        + "wall_ms,score_calls,score_ms,us_per_call,score_share,repeat_share,best_score,agreed,runs_done,cancelled";
+        + "wall_ms,score_calls,score_ms,us_per_call,score_share,repeat_share,best_score,agreed,runs_done,cancelled,vault_calls";
 
-    /** One deck's result. */
-    record Row(String deck, int slots, int kinds, int cards, int attributes, SpeedRun.Stats stats) {
+    /** One deck's result for one variant. */
+    record Row(String deck, SpeedRun.Variant variant, int slots, int kinds, int cards, int attributes, SpeedRun.Stats stats) {
     }
 
     /** One deck to time: made on the client thread (its evaluator must be). */
@@ -54,9 +54,16 @@ final class SpeedTest {
     private volatile String status = "Waiting for the other searches to stop";
     private volatile String error;
     private volatile long finishedNanos;
+    /** The file's header has been checked against this version's (search thread only). */
+    private boolean headerChecked;
 
     private SpeedTest(int total) {
         this.total = total;
+    }
+
+    /** The variants every test runs, each deck in turn: the baseline first, then each idea. */
+    static List<SpeedRun.Variant> variants() {
+        return List.of(SpeedRun.Variant.values());
     }
 
     /** The test running now or the last one finished, or null if none has run since the game started. */
@@ -109,7 +116,7 @@ final class SpeedTest {
         if (jobs.isEmpty()) {
             return "None of the deck types could be read.";
         }
-        SpeedTest test = new SpeedTest(jobs.size());
+        SpeedTest test = new SpeedTest(jobs.size() * variants().size());
         last = test;
         int steps = queue.iterations();
         int runs = queue.runCount();
@@ -134,19 +141,26 @@ final class SpeedTest {
             while (SearchQueue.runningEverywhere() > 0 && System.nanoTime() < waitUntil && !this.cancelled) {
                 Thread.sleep(20L);
             }
-            for (int i = 0; i < jobs.size() && !this.cancelled; i++) {
+            // Each deck runs every variant back to back, so they are timed under the same conditions.
+            outer:
+            for (int i = 0; i < jobs.size(); i++) {
                 Job job = jobs.get(i);
-                this.status = "Deck " + (i + 1) + "/" + jobs.size() + ": " + job.label;
-                SpeedRun.Stats stats = SpeedRun.run(job.problem, steps, runs, SEED, () -> this.cancelled);
-                if (stats.cancelled()) {
-                    break;
+                for (SpeedRun.Variant variant : variants()) {
+                    if (this.cancelled) {
+                        break outer;
+                    }
+                    this.status = "Deck " + (i + 1) + "/" + jobs.size() + " (" + variant.id() + "): " + job.label;
+                    SpeedRun.Stats stats = SpeedRun.run(job.problem, steps, runs, SEED, () -> this.cancelled, variant);
+                    if (stats.cancelled()) {
+                        break outer;
+                    }
+                    Row row = new Row(job.label, variant, job.deck.slotCount(), job.deck.kindCount(), job.deck.totalCards(),
+                        job.deck.attributeKeys().size(), stats);
+                    this.rows.add(row);
+                    this.write(row, steps, runs);
                 }
-                Row row = new Row(job.label, job.deck.slotCount(), job.deck.kindCount(), job.deck.totalCards(),
-                    job.deck.attributeKeys().size(), stats);
-                this.rows.add(row);
-                this.write(row, steps, runs);
             }
-            this.status = this.cancelled ? "Stopped after " + this.rows.size() + "/" + this.total + " decks" : "Done";
+            this.status = this.cancelled ? "Stopped after " + this.rows.size() + "/" + this.total + " runs" : "Done";
         } catch (InterruptedException e) {
             this.status = "Stopped";
         } catch (Throwable t) {
@@ -165,14 +179,28 @@ final class SpeedTest {
         List<String> lines = new ArrayList<>();
         if (!Files.exists(path)) {
             lines.add(HEADER);
+        } else if (!this.headerChecked) {
+            // Lines written by an older version have fewer columns: if the last header in the file is not
+            // this version's, start a new block under this version's header.
+            String lastHeader = null;
+            for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+                if (line.startsWith("run,")) {
+                    lastHeader = line;
+                }
+            }
+            if (!HEADER.equals(lastHeader)) {
+                lines.add("");
+                lines.add(HEADER);
+            }
         }
+        this.headerChecked = true;
         SpeedRun.Stats s = row.stats;
         lines.add(String.join(",",
-            this.runId, version(), "baseline", csv(row.deck), String.valueOf(row.slots), String.valueOf(row.kinds),
+            this.runId, version(), row.variant.id(), csv(row.deck), String.valueOf(row.slots), String.valueOf(row.kinds),
             String.valueOf(row.cards), String.valueOf(row.attributes), String.valueOf(runs), String.valueOf(steps),
             number(s.wallNanos() / 1.0e6), String.valueOf(s.scoreCalls()), number(s.scoreNanos() / 1.0e6),
             number(s.microsPerCall()), number(s.scoreShare()), number(s.repeatShare()), number(s.bestScore()),
-            String.valueOf(s.agree()), String.valueOf(s.runs()), String.valueOf(s.cancelled())));
+            String.valueOf(s.agree()), String.valueOf(s.runs()), String.valueOf(s.cancelled()), String.valueOf(s.vaultCalls())));
         Files.write(path, lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
