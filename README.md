@@ -118,12 +118,13 @@ slot makes it Active; taking the Active deck out leaves none.
 
 ### The boxes above the decks
 
-- **Preview layouts** (gold): the best three layouts of the deck type or core
+- **Preview layouts** (gold): the best three (or five) layouts of the deck type or core
   picked in Best. Previews use every card you have, including those in your
   other decks, and say how many the picked layout takes from them.
-- **Active layouts**: your deck as it is, then up to three better layouts
-  with their gain and how many slots change. Click one to preview it, with
-  every changed slot outlined.
+- **Active layouts**: your deck as it is, then three (or five) layouts with
+  their gain and how many slots change: the better ones first, then the
+  closest below yours, so there is always a next best to step to. Click one
+  to preview it, with every changed slot outlined.
   - **Your deck's cores**: sockets used and free, the three best plans of
     cores to socket (hover one for how much comes from the layout and how much
     from the cores), and the gain of each core alone. Click one to preview it.
@@ -141,6 +142,7 @@ slot makes it Active; taking the Active deck out leaves none.
   that need them, since it cannot take cards out of another deck.
 - **Status** (`i`): how much of the binder was read, where cores came from,
   how the searches are going, and what Apply did.
+- **Layouts listed** (3 or 5): how many the Preview and Active boxes show.
 - **All decks (dev)**: the old panel (see below).
 
 ## Searching
@@ -189,7 +191,8 @@ Stats that are not numbers, like an ability's level, are left out.
 Settings are saved in `config/vhdeckoptimizer.json`: `weights`, `caps`,
 `defaultWeight`, `iterations` and `restarts` (a full search),
 `quickIterations` (the quick pass), `threads` (0 = half the processor
-threads), `useOtherDecks`, and `aimForBounty` (old panel only).
+threads), `useOtherDecks`, `layoutRows` (3 or 5), and `aimForBounty` (old
+panel only).
 
 ## The old panel
 
