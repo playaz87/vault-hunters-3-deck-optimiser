@@ -59,9 +59,19 @@ final class BinderLayout {
     static final int NAME_H = 14;
     static final int GROUP_BOTTOM = NAME_TOP + NAME_H;
 
-    /** The preview marker, above the binder's deck slot. */
-    static final int MARKER_X = 228;
-    static final int MARKER_Y = -15;
+    /**
+     * The preview's holder: a slot in the top-left corner of the preview's tray,
+     * where no deck has cards (the 6-tall decks are at most 7 wide, the 9-wide
+     * at most 5 tall, so the first two cells of the top row are always free).
+     * It holds the preview marker. Clear of the strip above (1 unit) and of the
+     * frames of a 7 by 6 deck (to its right) and a 9 by 5 deck (under it).
+     */
+    static final int HOLDER_X = -303;
+    static final int HOLDER_Y = -17;
+    static final int HOLDER_SIZE = 26;
+    /** The preview marker, in the holder. */
+    static final int MARKER_X = HOLDER_X + 2;
+    static final int MARKER_Y = HOLDER_Y + 2;
     static final int MARKER_SIZE = 22;
     /**
      * Your decks, under the binder's deck slot and on down beside the inventory:

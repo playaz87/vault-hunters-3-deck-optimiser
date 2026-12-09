@@ -1205,7 +1205,12 @@ final class BestPanel {
      * "?" in the grid (mark).
      */
     private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen, boolean mark) {
-        int gx = screen.getGuiLeft();
+        this.drawTray(pose, screen, 0, mark);
+    }
+
+    /** A tray, dx across from the Active deck's: 0 for it, the preview's offset for the preview's. */
+    private void drawTray(PoseStack pose, AbstractContainerScreen<?> screen, int dx, boolean mark) {
+        int gx = screen.getGuiLeft() + dx;
         int gy = screen.getGuiTop();
         int left = gx + BinderLayout.STATS_LEFT;
         int right = gx + BinderLayout.STATS_RIGHT;
@@ -1672,6 +1677,7 @@ final class BestPanel {
         }
         SearchQueue queue = this.queue;
         if (queue == null) {
+            this.drawPreviewTray(pose, screen, false, mouseX, mouseY);
             this.strip.render(pose, screen, mouseX, mouseY);
             return;
         }
@@ -1686,6 +1692,7 @@ final class BestPanel {
         this.strip.render(pose, screen, mouseX, mouseY);
         // The preview spot: an Active layout picked last, else the gold deck.
         ActiveStrip.LayoutPreview layoutPreview = this.strip.preview();
+        this.drawPreviewTray(pose, screen, layoutPreview != null || selected >= 0, mouseX, mouseY);
         if (layoutPreview != null) {
             this.drawLayoutPreview(pose, font, screen, layoutPreview, mouseX, mouseY);
         } else if (selected >= 0) {
@@ -2175,6 +2182,27 @@ final class BestPanel {
      * what the preview shows (gold for a deck type, blue for a layout of your
      * deck). Clicking it hides the preview.
      */
+    /**
+     * The preview's tray (a copy of the Active deck's, under the preview) and its
+     * holder, the slot the preview marker sits in. With nothing previewed: the
+     * "?" in the grid, the holder empty, and "No preview" on the name line.
+     */
+    private void drawPreviewTray(PoseStack pose, AbstractContainerScreen<?> screen, boolean previewing, int mouseX, int mouseY) {
+        this.drawTray(pose, screen, BinderLayout.PREVIEW_LEFT - BinderLayout.STATS_LEFT, !previewing);
+        int hx = screen.getGuiLeft() + BinderLayout.HOLDER_X;
+        int hy = screen.getGuiTop() + BinderLayout.HOLDER_Y;
+        int hs = BinderLayout.HOLDER_SIZE;
+        GuiComponent.fill(pose, hx, hy, hx + hs, hy + hs, 0xFF55566A);
+        GuiComponent.fill(pose, hx + 1, hy + 1, hx + hs - 1, hy + hs - 1, 0xFF1C1D24);
+        if (!previewing) {
+            this.drawNameLine(pose, this.mc.font, screen, ItemStack.EMPTY, "No preview", GREY, "", GREY, 0xFF55566A);
+            if (inside(mouseX, mouseY, hx, hy, hs, hs)) {
+                this.tooltip = List.of(new TextComponent("No preview"),
+                    new TextComponent("§7Pick a deck type in Best, or a layout in the Active box."));
+            }
+        }
+    }
+
     private void drawMarker(PoseStack pose, AbstractContainerScreen<?> screen, ItemStack icon, int edge, String what, Runnable hide,
                             int mouseX, int mouseY) {
         int mx = screen.getGuiLeft() + BinderLayout.MARKER_X;
