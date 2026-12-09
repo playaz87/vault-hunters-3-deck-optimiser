@@ -2306,7 +2306,9 @@ final class BestPanel {
         // Its text, in a box like Vault's: a scroll bar on the right when it runs long; the wheel scrolls it.
         GuiComponent.fill(pose, left, statsTop, right, statsBottom, edge);
         GuiComponent.fill(pose, left + 1, statsTop + 1, right - 1, statsBottom - 1, 0xFFC6C6C6);
-        int barX = right - 6 - 8;
+        // The scroll bar as wide as Vault's own (12), 7 in from the box's right edge.
+        int barW = 12;
+        int barX = right - 7 - barW;
         GuiComponent.fill(pose, left + 6, statsTop + 6, barX - 2, statsBottom - 6, 0xFF8B8B8B);
         int textW = barX - 2 - (left + 9) - 2;
         List<FormattedCharSequence> lines = new ArrayList<>();
@@ -2322,13 +2324,15 @@ final class BestPanel {
         }
         int trackTop = statsTop + 6;
         int trackH = statsBottom - 6 - trackTop;
-        GuiComponent.fill(pose, barX, trackTop, barX + 8, trackTop + trackH, 0xFF6E6E6E);
+        // Drawing text switches the depth test off; back on, so a tooltip drawn earlier stays on top of the bar.
+        RenderSystem.enableDepthTest();
+        GuiComponent.fill(pose, barX, trackTop, barX + barW, trackTop + trackH, 0xFF6E6E6E);
         if (lines.size() > rows) {
             int thumbH = Math.max(8, trackH * rows / lines.size());
             int thumbY = trackTop + (trackH - thumbH) * scroll.offset / Math.max(1, lines.size() - rows);
-            GuiComponent.fill(pose, barX, thumbY, barX + 8, thumbY + thumbH, 0xFF555555);
-            GuiComponent.fill(pose, barX, thumbY, barX + 7, thumbY + thumbH - 1, 0xFFDDDDDD);
-            GuiComponent.fill(pose, barX + 1, thumbY + 1, barX + 7, thumbY + thumbH - 1, 0xFFC6C6C6);
+            GuiComponent.fill(pose, barX, thumbY, barX + barW, thumbY + thumbH, 0xFF555555);
+            GuiComponent.fill(pose, barX, thumbY, barX + barW - 1, thumbY + thumbH - 1, 0xFFDDDDDD);
+            GuiComponent.fill(pose, barX + 1, thumbY + 1, barX + barW - 1, thumbY + thumbH - 1, 0xFFC6C6C6);
         }
     }
 
