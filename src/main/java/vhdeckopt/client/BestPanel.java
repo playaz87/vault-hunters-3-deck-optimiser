@@ -236,6 +236,11 @@ final class BestPanel {
     private String activeKey = "none";
     /** activeKey as the running search started with it (see tick). */
     private String activeKeyAtStart = "none";
+    /**
+     * A deck went into the binder's slot while something is on the cursor: it is
+     * shown as Active at once, and searched once the cursor is empty.
+     */
+    private boolean activeWaiting;
     /** Where the Active deck actually is (a picked deck may be gone): SLOT, CURIO, INVENTORY or NONE. */
     private String placement = "NONE";
     private VaultAdapter.DeckChoice curioDeck;
@@ -334,10 +339,13 @@ final class BestPanel {
             String slotNow = this.signaturesSeen.isEmpty() ? "" : this.signaturesSeen.get(0);
             if (!slotNow.equals(slotBefore)) {
                 // A deck put into the binder's slot becomes Active; taking the Active one out leaves none.
+                // Either shows at once (Vault's view of the slot, the icons); the search waits for an empty cursor.
                 if (!slotNow.isEmpty()) {
                     this.activeKey = "slot";
+                    this.switchNow("SLOT");
                 } else if (this.activeKey.equals("slot")) {
                     this.activeKey = "none";
+                    this.switchNow("NONE");
                 }
             }
             if (this.signaturesSeen.equals(this.signaturesAtStart) && this.activeKey.equals(this.activeKeyAtStart)) {
@@ -911,6 +919,31 @@ final class BestPanel {
         }
     }
 
+    /**
+     * Shows a new Active deck (or none) before its search starts: the old Active
+     * deck's results are kept for later, and nothing is shown for the new one
+     * until it is searched.
+     */
+    private void switchNow(String placement) {
+        if (this.queue != null) {
+            this.keepActive(this.queue);
+        }
+        this.active = -1;
+        this.planHunt = null;
+        this.placement = placement;
+        this.activeWaiting = placement.equals("SLOT");
+    }
+
+    /** Whether the Active deck is shown but not searched yet (it waits for an empty cursor). */
+    boolean activeWaiting() {
+        return this.activeWaiting;
+    }
+
+    /** When a waiting Active deck will be searched. */
+    String waitingWhen() {
+        return this.menu != null && !this.menu.getCarried().isEmpty() ? "searched once your cursor is empty." : "starting its search...";
+    }
+
     /** Reads the decks and starts searching them. */
     private void start() {
         this.start(null);
@@ -987,6 +1020,7 @@ final class BestPanel {
             this.activeKey = "none";
         }
         this.activeKeyAtStart = this.activeKey;
+        this.activeWaiting = false;
         this.coverQueue = null;
         this.coverScroll.offset = 0;
         if (activeDeck != null) {
@@ -1122,6 +1156,9 @@ final class BestPanel {
 
     /** The Active deck's label: "In binder: ...", "Curio: ...", "Inventory: ...". */
     private String activeLabel() {
+        if (this.activeWaiting) {
+            return "In binder: " + this.waitingWhen();
+        }
         if (this.queue == null || this.active < 0) {
             return "No Active deck: click Slot, Curio or Inv.";
         }
@@ -2251,7 +2288,8 @@ final class BestPanel {
             return y + 10;
         }
         SearchQueue.Deck activeDeck = this.active >= 0 ? queue.deck(this.active) : null;
-        y = this.wrapped(pose, font, new TextComponent(activeDeck == null ? "No Active deck: each type's best score, not a gain."
+        y = this.wrapped(pose, font, new TextComponent(this.activeWaiting ? "Your new deck: " + this.waitingWhen()
+            : activeDeck == null ? "No Active deck: each type's best score, not a gain."
             : "Gain = best layout vs " + this.activeDescription() + "."), x, y, columnW - 12, GREY) + 3;
 
         Double activeScore = activeDeck == null ? Double.valueOf(Double.NaN) : activeDeck.captured() ? Double.valueOf(activeDeck.currentScore) : null;

@@ -892,11 +892,14 @@ final class ActiveStrip {
         SearchQueue queue = this.owner.queue();
         int activeIndex = this.owner.activeIndex();
         if (queue == null || activeIndex < 0) {
-            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : "No Active deck.", w), x, y, GREY);
-            if (queue != null) {
+            boolean waiting = this.owner.activeWaiting();
+            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : waiting ? "The deck in the binder:" : "No Active deck.", w), x, y, GREY);
+            if (waiting) {
+                font.draw(pose, font.plainSubstrByWidth(this.owner.waitingWhen(), w), x, y + 11, GREY);
+            } else if (queue != null) {
                 font.draw(pose, font.plainSubstrByWidth("Click Slot, Curio or Inv.", w), x, y + 11, GREY);
             }
-            this.greyApply(pose, font, x, bottom - 24, w, "No Active deck.", mouseX, mouseY);
+            this.greyApply(pose, font, x, bottom - 24, w, this.owner.activeWaiting() ? "Not searched yet: put down what you're carrying." : "No Active deck.", mouseX, mouseY);
             return;
         }
         SearchQueue.Deck deck = queue.deck(activeIndex);
