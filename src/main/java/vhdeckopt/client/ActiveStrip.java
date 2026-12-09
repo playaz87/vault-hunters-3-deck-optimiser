@@ -167,6 +167,8 @@ final class ActiveStrip {
         /** The picked row (1 to 3), or 0 for none (the Preview box always has one once it has layouts). */
         int selected;
         int hiddenTies;
+        /** How many of the rows after the first beat the deck as it is (the rest are below it). */
+        int betterCount;
         String error;
         int textFor = -1;
         int textVersion = -1;
@@ -235,6 +237,7 @@ final class ActiveStrip {
             this.shownVersion = deck.version;
             this.views.clear();
             this.hiddenTies = 0;
+            this.betterCount = 0;
             this.error = null;
             if (!this.gold) {
                 ActiveStrip.this.applyArmed = false;
@@ -251,10 +254,24 @@ final class ActiveStrip {
                         int[] layout = result.layout();
                         entries.add(new Shortlist.Entry<>(layout, this.scoring.score(this.evaluator.totals(layout)), changes(layout, now)));
                     }
-                    Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, MAX_LAYOUTS);
-                    this.hiddenTies = outcome.hiddenTies();
-                    for (int[] layout : outcome.better()) {
-                        this.views.add(view(this.evaluator, this.problem, layout));
+                    if (this.gold) {
+                        Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, MAX_LAYOUTS);
+                        this.hiddenTies = outcome.hiddenTies();
+                        for (int[] layout : outcome.better()) {
+                            this.views.add(view(this.evaluator, this.problem, layout));
+                        }
+                    } else {
+                        // Your deck: always MAX_LAYOUTS rows when found, the better ones first, then the
+                        // closest below yours (to step back to, or compare), as Apply can use any of them.
+                        Shortlist.Filled<int[]> filled = Shortlist.fill(currentScore, entries, MAX_LAYOUTS);
+                        this.hiddenTies = filled.hiddenTies();
+                        this.betterCount = filled.better().size();
+                        for (int[] layout : filled.better()) {
+                            this.views.add(view(this.evaluator, this.problem, layout));
+                        }
+                        for (int[] layout : filled.worse()) {
+                            this.views.add(view(this.evaluator, this.problem, layout));
+                        }
                     }
                 }
             } catch (RuntimeException e) {
@@ -919,6 +936,13 @@ final class ActiveStrip {
         list.begin(y, bottom - 27);
         double currentScore = box.nowScore();
         for (int i = 0; i < box.views.size(); i++) {
+            if (i == box.betterCount + 1 && deck.full != null) {
+                // The rows below your deck from here.
+                int dy = list.place(ROW);
+                if (dy != Scroller.NONE) {
+                    font.draw(pose, box.betterCount == 0 ? "Already the best found. The next best:" : "Below yours:", x, dy, GREY);
+                }
+            }
             int ry = list.place(ROW);
             if (ry == Scroller.NONE) {
                 continue;
@@ -1144,7 +1168,7 @@ final class ActiveStrip {
         boolean hover = inside(mouseX, mouseY, x, y, w, h);
         double gain = box.scoring.score(target.totals()) - box.nowScore();
         String label = this.applyArmed ? "Confirm: move " + target.changes() + " slots"
-            : "Apply #" + number + " §a+" + OptimizerOverlay.number(gain) + " §7(" + target.changes()
+            : "Apply #" + number + (gain >= 0 ? " §a+" : " §c") + OptimizerOverlay.number(gain) + " §7(" + target.changes()
             + (target.changes() == 1 ? " move)" : " moves)");
         GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : colour);
         GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, hover ? 0xFF4A4E60 : 0xFF3B3E4E);

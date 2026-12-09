@@ -47,4 +47,19 @@ class ShortlistTest {
             List.of(e("meets the target", 15.0, 4), e("also meets it", 14.0, 5)), 5);
         assertEquals(List.of("meets the target", "also meets it"), out.better());
     }
+
+    @Test
+    void fillTopsUpWithTheClosestWorseLayouts() {
+        Shortlist.Filled<String> out = Shortlist.fill(10.0, List.of(e("as it is", 10.0, 0), e("better", 11.0, 1),
+            e("tie", 10.0, 4), e("close", 9.8, 2), e("close mirror", 9.8, 5), e("far", 7.0, 3), e("farther", 6.0, 3)), 3);
+        assertEquals(List.of("better"), out.better());
+        assertEquals(List.of("close", "far"), out.worse());
+    }
+
+    @Test
+    void fillWithNothingBetterShowsTheNextBest() {
+        Shortlist.Filled<String> out = Shortlist.fill(10.0, List.of(e("a", 9.0, 1), e("b", 8.0, 1)), 3);
+        assertTrue(out.better().isEmpty());
+        assertEquals(List.of("a", "b"), out.worse());
+    }
 }
