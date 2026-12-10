@@ -701,6 +701,10 @@ final class BestPanel {
         this.mixesNanos += spent;
         if (hunt.sorted()) {
             hunt.evaluator = null;
+            // Dev: the sort of this type's mixes, on the client thread in slices of SORT_BUDGET per tick.
+            BestLog.add(new BestLog.Entry(this.queue.session(), this.queue.sinceBegin(), "sort", "core mixes", hunt.typeLabel,
+                deck.problem.slotCount(), deck.problem.kindCount(), 0, 0, 0, Double.NaN, hunt.sortNanos / 1.0e6, 0.0,
+                Double.NaN, 0, 1, hunt.mixes.size()));
         }
     }
 
@@ -1068,6 +1072,8 @@ final class BestPanel {
         this.autoCaps = OptimizerOverlay.readAutoCaps(this.mc.player);
         // Stats only for now: required cards and the Bounty target are left out (see SearchQueue).
         this.queue = new SearchQueue(choices, spare, this.autoCaps, this.weights, true, true);
+        // Dev: every search Best runs goes to config/vhdeckopt-best-log.csv (see BestLog).
+        this.queue.logToBestLog();
         // Previews may use every card you have: the cards in all your decks (the binder's slot, the
         // one you wear, those in your inventory) exist whichever slot their deck is in. So this pool is
         // the same whichever deck is Active. Your Active deck's own layouts keep to the binder, your

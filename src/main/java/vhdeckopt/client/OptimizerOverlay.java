@@ -1179,7 +1179,8 @@ final class OptimizerOverlay {
             if (SpeedTest.running()) {
                 SpeedTest.stop();
             } else {
-                String why = SpeedTest.start(this.queue);
+                String why = SpeedTest.start(this.queue, this.weights,
+                    VaultAdapter.statCores(this.mc.player, ClientHooks.chestCores(this.menu)));
                 if (why != null) {
                     this.notice = why;
                     this.noticeGood = false;
@@ -1209,9 +1210,10 @@ final class OptimizerOverlay {
         int setW = font.width(setLabel) + 12;
         if (inside(mouseX, mouseY, setX, TOP - 3, setW, 14)) {
             tooltip = List.of(new TextComponent("Which decks Run times"),
-                new TextComponent("§7Deck types: an empty deck of each type, no cores (what Best shows)."),
-                new TextComponent("§7With cores: your own decks with their cores, and the core trials"),
-                new TextComponent("§7(each with a core you carry or keep by the binder added)."),
+                new TextComponent("§7Deck types: an empty deck of each type, no cores (what Best shows);"),
+                new TextComponent("§7the baseline and each idea."),
+                new TextComponent("§7Types + cores: each deck type that takes cores, every socket filled"),
+                new TextComponent("§7from your stat cores (count cores first); the baseline only."),
                 new TextComponent("§7Click to switch. Not while a test runs."));
         }
         this.button(pose, setX, TOP - 3, setW, setLabel, mouseX, mouseY, SpeedTest::nextDeckSet);
@@ -1293,7 +1295,7 @@ final class OptimizerOverlay {
         }
 
         List<SpeedTest.Row> rows = test.rows();
-        List<vhdeckopt.search.SpeedRun.Variant> variants = SpeedTest.variants();
+        List<vhdeckopt.search.SpeedRun.Variant> variants = test.variants();
         int rowsY = headY + ROW + 1;
         // The last lines are the totals, one per variant.
         int visible = Math.max(1, (bottom - 2 - rowsY) / ROW - variants.size());

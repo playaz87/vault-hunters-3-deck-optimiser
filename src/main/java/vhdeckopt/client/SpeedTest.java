@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.fml.loading.FMLPaths;
 import vhdeckopt.search.Problem;
 import vhdeckopt.search.SpeedRun;
@@ -47,8 +48,13 @@ final class SpeedTest {
     enum DeckSet {
         /** The dev panel's previews: an empty deck of each type, no cores (what Best shows). */
         TYPES("deck types"),
-        /** Your own decks with their cores, and the core trials (each with a core added). */
-        CORES("with cores");
+        /**
+         * Every deck type that takes cores, with all its sockets filled from
+         * your stat cores (one of each kind, in the order Best lists them,
+         * count cores first): what Best's core hunts search most. The
+         * baseline only: the cache is settled.
+         */
+        TYPES_CORES("types + cores");
 
         final String label;
 
@@ -56,8 +62,9 @@ final class SpeedTest {
             this.label = label;
         }
 
-        boolean includes(SearchQueue.Deck deck) {
-            return this == TYPES ? deck.choice.isPreview() : !deck.choice.isPreview();
+        /** The variants a test of this set runs, the baseline first. */
+        List<SpeedRun.Variant> variants() {
+            return this == TYPES ? List.of(SpeedRun.Variant.values()) : List.of(SpeedRun.Variant.BASELINE);
         }
     }
 
@@ -72,7 +79,7 @@ final class SpeedTest {
     /** Switches between the two sets; not while a test runs. */
     static void nextDeckSet() {
         if (!running()) {
-            deckSet = deckSet == DeckSet.TYPES ? DeckSet.CORES : DeckSet.TYPES;
+            deckSet = deckSet == DeckSet.TYPES ? DeckSet.TYPES_CORES : DeckSet.TYPES;
         }
     }
 
@@ -88,13 +95,16 @@ final class SpeedTest {
     /** The file's header has been checked against this version's (search thread only). */
     private boolean headerChecked;
 
-    private SpeedTest(int total) {
-        this.total = total;
+    /** The variants this test runs, each deck in turn: the baseline first, then each idea. */
+    private final List<SpeedRun.Variant> variants;
+
+    private SpeedTest(int decks, List<SpeedRun.Variant> variants) {
+        this.total = decks * variants.size();
+        this.variants = variants;
     }
 
-    /** The variants every test runs, each deck in turn: the baseline first, then each idea. */
-    static List<SpeedRun.Variant> variants() {
-        return List.of(SpeedRun.Variant.values());
+    List<SpeedRun.Variant> variants() {
+        return this.variants;
     }
 
     /** The test running now or the last one finished, or null if none has run since the game started. */
@@ -115,7 +125,7 @@ final class SpeedTest {
      * Client thread: it makes each deck's evaluator here. Returns a reason
      * when it cannot start, else null.
      */
-    static String start(SearchQueue queue) {
+    static String start(SearchQueue queue, vhdeckopt.Weights weights, List<VaultAdapter.StatCore> statCores) {
         if (running()) {
             return "A speed test is already running.";
         }
@@ -126,7 +136,7 @@ final class SpeedTest {
         List<SearchQueue.Deck> types = new ArrayList<>();
         int unread = 0;
         for (SearchQueue.Deck deck : List.copyOf(queue.decks())) {
-            if (set.includes(deck)) {
+            if (deck.choice.isPreview()) {
                 types.add(deck);
                 if (!deck.captured() && deck.captureError == null) {
                     unread++;
@@ -134,21 +144,51 @@ final class SpeedTest {
             }
         }
         if (types.isEmpty()) {
-            return set == DeckSet.TYPES ? "No deck types in the deck list." : "No decks of yours or core trials in the deck list.";
+            return "No deck types in the deck list.";
         }
         if (unread > 0) {
             return "Still reading the decks: " + unread + " to go. Try again in a moment.";
         }
         List<Job> jobs = new ArrayList<>();
-        for (SearchQueue.Deck deck : types) {
-            if (deck.captured() && deck.scoring != null) {
-                jobs.add(new Job(deck.choice.label(), deck.problem, SearchQueue.searchProblem(deck, deck.problem.newEvaluator())));
+        if (set == DeckSet.TYPES) {
+            for (SearchQueue.Deck deck : types) {
+                if (deck.captured() && deck.scoring != null) {
+                    jobs.add(new Job(deck.choice.label(), deck.problem, SearchQueue.searchProblem(deck, deck.problem.newEvaluator())));
+                }
+            }
+        } else {
+            if (statCores.isEmpty()) {
+                return "No stat cores in your inventory or the chest by the binder.";
+            }
+            // Count cores first (they tie every Stat card to the whole deck: the hard case), then Best's order.
+            List<ItemStack> cores = new ArrayList<>();
+            for (VaultAdapter.StatCore core : statCores) {
+                if (VaultAdapter.isCountCore(core.core())) {
+                    cores.add(core.core());
+                }
+            }
+            for (VaultAdapter.StatCore core : statCores) {
+                if (!VaultAdapter.isCountCore(core.core())) {
+                    cores.add(core.core());
+                }
+            }
+            for (SearchQueue.Deck type : types) {
+                int sockets = Math.min(type.choice.sockets(), cores.size());
+                if (sockets <= 0) {
+                    continue;
+                }
+                // Read here like any deck the queue searches, but not added to its list: only this test uses it.
+                SearchQueue.Deck deck = new SearchQueue.Deck(-1, VaultAdapter.withCores(type.choice, cores.subList(0, sockets)));
+                queue.capture(deck, weights);
+                if (deck.captured() && deck.scoring != null) {
+                    jobs.add(new Job(deck.choice.label(), deck.problem, SearchQueue.searchProblem(deck, deck.problem.newEvaluator())));
+                }
             }
         }
         if (jobs.isEmpty()) {
-            return "None of those decks could be read.";
+            return set == DeckSet.TYPES ? "None of the deck types could be read." : "No deck type takes cores, or none could be read.";
         }
-        SpeedTest test = new SpeedTest(jobs.size() * variants().size());
+        SpeedTest test = new SpeedTest(jobs.size(), set.variants());
         last = test;
         int steps = queue.iterations();
         int runs = queue.runCount();
@@ -177,7 +217,7 @@ final class SpeedTest {
             outer:
             for (int i = 0; i < jobs.size(); i++) {
                 Job job = jobs.get(i);
-                for (SpeedRun.Variant variant : variants()) {
+                for (SpeedRun.Variant variant : this.variants) {
                     if (this.cancelled) {
                         break outer;
                     }

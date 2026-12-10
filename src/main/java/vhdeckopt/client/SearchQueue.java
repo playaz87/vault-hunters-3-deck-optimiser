@@ -63,6 +63,9 @@ final class SearchQueue {
         private final List<Annealer.Result> fullRaw = new ArrayList<>();
         private double[] fullParts = new double[0];
         private long fullStart;
+        /** Thread time of the full search's runs that counted, and of runs stopped and run again (for the Best log). */
+        private long fullWork;
+        private long fullWasted;
 
         volatile List<Annealer.Result> quick;
         volatile List<Annealer.Result> full;
@@ -180,6 +183,10 @@ final class SearchQueue {
     private volatile long quickPassNanos;
     /** Client-thread time spent reading decks, in total. */
     private volatile long captureNanos;
+    /** Every finished search goes to the Best log (BestLog); set for Best's queue only. */
+    private volatile boolean logged;
+    /** When begin() ran, as a clock time: groups the log's lines by queue. */
+    private String session = "";
 
     SearchQueue(List<VaultAdapter.DeckChoice> choices, List<VaultAdapter.Sourced> spare, Map<String, AutoCap> autoCaps, Weights weights) {
         this(choices, spare, autoCaps, weights, false, false);
@@ -217,6 +224,47 @@ final class SearchQueue {
         return this.threads.size();
     }
 
+    /** Writes every finished search to the Best log. Call before begin(). */
+    void logToBestLog() {
+        this.logged = true;
+    }
+
+    /** Seconds since begin(), for the Best log. */
+    double sinceBegin() {
+        return (System.nanoTime() - this.quickStart) / 1.0e9;
+    }
+
+    String session() {
+        return this.session;
+    }
+
+    /** What a deck is, for the Best log. */
+    static String what(Deck deck) {
+        VaultAdapter.DeckChoice choice = deck.choice;
+        if (choice.isCoreTrial()) {
+            return "your deck + cores";
+        }
+        if (!choice.isPreview()) {
+            return "your deck";
+        }
+        if (choice.cores() == null || choice.cores().isEmpty()) {
+            return "deck type";
+        }
+        return deck.background ? "core mix" : "gold deck";
+    }
+
+    private void logSearch(Deck deck, boolean full, double wallMs, double workMs, double wastedMs, List<Annealer.Result> results,
+                           int agreed) {
+        if (!this.logged || deck.problem == null) {
+            return;
+        }
+        int cores = deck.choice.cores() == null ? 0 : deck.choice.cores().size();
+        BestLog.add(new BestLog.Entry(this.session, this.sinceBegin(), full ? "full" : "quick", what(deck), deck.choice.label(),
+            deck.problem.slotCount(), deck.problem.kindCount(), cores, full ? this.restarts : 1,
+            full ? this.iterations : this.quickIterations, wallMs, workMs, wastedMs,
+            results == null || results.isEmpty() ? Double.NaN : results.get(0).score(), agreed, this.threads.size(), 0));
+    }
+
     /** Runs per full search. */
     int runCount() {
         return this.restarts;
@@ -238,6 +286,7 @@ final class SearchQueue {
     /** Starts the search threads. Call once, after the first deck has been captured. */
     void begin() {
         this.quickStart = System.nanoTime();
+        this.session = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
         for (Thread thread : this.threads) {
             thread.start();
         }
@@ -748,6 +797,8 @@ final class SearchQueue {
             deck.fullRaw.clear();
             deck.fullDone = 0;
             deck.fullStart = System.nanoTime();
+            deck.fullWork = 0L;
+            deck.fullWasted = 0L;
         }
         VaultAdapter.Evaluator evaluator = deck.free.poll();
         int restart = deck.retry.isEmpty() ? deck.fullAssigned++ : deck.retry.poll();
@@ -804,10 +855,13 @@ final class SearchQueue {
         }
 
         List<Annealer.Result> toMerge = null;
+        long spent = System.nanoTime() - started;
+        boolean quickDone = false;
         synchronized (this) {
             if (unit.generation == this.generation && (gaveWay[0] || heldOut[0])) {
                 // Stopped for the focus (or held): run it again later, from the start.
                 if (unit.full) {
+                    deck.fullWasted += spent;
                     deck.retry.add(unit.restart);
                     synchronized (deck) {
                         if (unit.restart < deck.fullParts.length) {
@@ -820,6 +874,7 @@ final class SearchQueue {
                 }
             } else if (unit.generation == this.generation) {
                 if (unit.full) {
+                    deck.fullWork += spent;
                     if (result != null) {
                         deck.fullRaw.add(result);
                     }
@@ -831,6 +886,7 @@ final class SearchQueue {
                     deck.quick = merged == null ? List.of() : merged;
                     deck.quickNanos = System.nanoTime() - started;
                     deck.version++;
+                    quickDone = true;
                     if (this.quickPassNanos == 0 && this.everyDeckQuick()) {
                         this.quickPassNanos = System.nanoTime() - this.quickStart;
                     }
@@ -847,6 +903,7 @@ final class SearchQueue {
             } catch (Throwable t) {
                 fullResults = List.of();
             }
+            boolean fullDone = false;
             synchronized (this) {
                 if (unit.generation == this.generation) {
                     deck.fullAgree = agree;
@@ -854,8 +911,16 @@ final class SearchQueue {
                     deck.full = fullResults;
                     deck.fullNanos = System.nanoTime() - deck.fullStart;
                     deck.version++;
+                    fullDone = true;
                 }
             }
+            if (fullDone) {
+                // Written outside the lock: a file write must not hold up the other search threads.
+                this.logSearch(deck, true, deck.fullNanos / 1.0e6, deck.fullWork / 1.0e6, deck.fullWasted / 1.0e6, fullResults, agree);
+            }
+        }
+        if (quickDone) {
+            this.logSearch(deck, false, spent / 1.0e6, spent / 1.0e6, 0.0, deck.quick, 0);
         }
         synchronized (this) {
             deck.free.add(unit.evaluator);

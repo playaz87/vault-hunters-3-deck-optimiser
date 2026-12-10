@@ -483,6 +483,12 @@ public final class VaultAdapter {
         return modifier == null ? null : String.valueOf(modifier.getId());
     }
 
+    /** Whether this core's value is set by the whole deck (Stat Efficiency: colours; Non-Foil Efficiency: non-foil cards). */
+    public static boolean isCountCore(ItemStack stack) {
+        DeckModifier<?> modifier = isCore(stack) ? DeckSocketItem.getDeckModifier(stack).orElse(null) : null;
+        return modifier instanceof StatEfficiencyDeckModifier || modifier instanceof NonFoilEfficiencyDeckModifier;
+    }
+
     /** Whether socketing this core picks its slots at random (so a real deck may differ from the preview). */
     public static boolean coreRollsSlots(ItemStack stack) {
         DeckModifier<?> modifier = isCore(stack) ? DeckSocketItem.getDeckModifier(stack).orElse(null) : null;
