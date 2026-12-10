@@ -34,15 +34,28 @@ final class SpeedTest {
     static final long SEED = 20261209L;
     static final String FILE_NAME = "vhdeckopt-speed.csv";
     private static final String HEADER = "run,version,variant,deck,slots,kinds,cards,attributes,runs,steps,"
-        + "wall_ms,score_calls,score_ms,us_per_call,score_share,repeat_share,best_score,agreed,runs_done,cancelled,vault_calls";
+        + "wall_ms,score_calls,score_ms,us_per_call,score_share,repeat_share,best_score,agreed,runs_done,cancelled,vault_calls,"
+        + "settings,note";
 
-    /** One deck's result for one variant. */
-    record Row(String deck, SpeedRun.Variant variant, int slots, int kinds, int cards, int attributes, SpeedRun.Stats stats) {
+    /**
+     * One deck's result for one variant. stats is null when the variant did not
+     * run (the fast scorer could not handle the deck, or did not match Vault);
+     * note says why, or how the fast scorer's check went.
+     */
+    record Row(String deck, SpeedRun.Variant variant, int slots, int kinds, int cards, int attributes, SpeedRun.Stats stats,
+               String settings, String note) {
     }
 
-    /** One deck to time: made on the client thread (its evaluator must be). */
-    private record Job(String label, VaultAdapter.DeckProblem deck, Problem problem) {
+    /**
+     * One deck to time: made on the client thread (its evaluators must be).
+     * fast is null when the fast scorer cannot do this deck; why says why.
+     */
+    private record Job(String label, VaultAdapter.DeckProblem deck, Problem problem, VaultAdapter.Evaluator evaluator,
+                       vhdeckopt.search.FastScorer fast, Problem fastProblem, String why, String settings) {
     }
+
+    /** The best score ever found for a deck under the same settings (from the file and this test), by deck and settings. */
+    private final java.util.Map<String, Double> known = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Which decks a test times. */
     enum DeckSet {
@@ -62,9 +75,9 @@ final class SpeedTest {
             this.label = label;
         }
 
-        /** The variants a test of this set runs, the baseline first. */
+        /** The variants a test of this set runs, the baseline first (the cache is settled: not run). */
         List<SpeedRun.Variant> variants() {
-            return this == TYPES ? List.of(SpeedRun.Variant.values()) : List.of(SpeedRun.Variant.BASELINE);
+            return List.of(SpeedRun.Variant.BASELINE, SpeedRun.Variant.FAST);
         }
     }
 
@@ -153,7 +166,7 @@ final class SpeedTest {
         if (set == DeckSet.TYPES) {
             for (SearchQueue.Deck deck : types) {
                 if (deck.captured() && deck.scoring != null) {
-                    jobs.add(new Job(deck.choice.label(), deck.problem, SearchQueue.searchProblem(deck, deck.problem.newEvaluator())));
+                    jobs.add(job(deck));
                 }
             }
         } else {
@@ -181,7 +194,7 @@ final class SpeedTest {
                 SearchQueue.Deck deck = new SearchQueue.Deck(-1, VaultAdapter.withCores(type.choice, cores.subList(0, sockets)));
                 queue.capture(deck, weights);
                 if (deck.captured() && deck.scoring != null) {
-                    jobs.add(new Job(deck.choice.label(), deck.problem, SearchQueue.searchProblem(deck, deck.problem.newEvaluator())));
+                    jobs.add(job(deck));
                 }
             }
         }
@@ -199,6 +212,18 @@ final class SpeedTest {
         return null;
     }
 
+    /** A deck to time, with its fast scorer if it has one. Client thread. */
+    private static Job job(SearchQueue.Deck deck) {
+        VaultAdapter.Evaluator evaluator = deck.problem.newEvaluator();
+        Problem problem = SearchQueue.searchProblem(deck, evaluator);
+        StringBuilder why = new StringBuilder();
+        // Built on its own evaluator: building places cards, and the search's evaluator must start clean.
+        vhdeckopt.search.FastScorer fast = deck.problem.newEvaluator().fastScorer(why);
+        Problem fastProblem = fast == null ? null : fast.problem(problem, deck.scoring);
+        return new Job(deck.choice.label(), deck.problem, problem, evaluator, fast, fastProblem, why.toString(),
+            deck.scoring.fingerprint());
+    }
+
     /** Stops the running test after the deck it is on (that deck is not written). */
     static void stop() {
         if (last != null) {
@@ -214,6 +239,7 @@ final class SpeedTest {
                 Thread.sleep(20L);
             }
             // Each deck runs every variant back to back, so they are timed under the same conditions.
+            this.readKnown();
             outer:
             for (int i = 0; i < jobs.size(); i++) {
                 Job job = jobs.get(i);
@@ -222,13 +248,36 @@ final class SpeedTest {
                         break outer;
                     }
                     this.status = "Deck " + (i + 1) + "/" + jobs.size() + " (" + variant.id() + "): " + job.label;
-                    SpeedRun.Stats stats = SpeedRun.run(job.problem, steps, runs, SEED, () -> this.cancelled, variant);
-                    if (stats.cancelled()) {
+                    String note = "";
+                    SpeedRun.Stats stats = null;
+                    if (variant == SpeedRun.Variant.FAST) {
+                        if (job.fast == null) {
+                            note = "not run: " + job.why;
+                        } else {
+                            // Checked against Vault before it is trusted: every numeric total, the deck as it is and random layouts.
+                            SpeedRun.Check check = SpeedRun.check(job.problem, job.evaluator::totals, job.fast,
+                                job.evaluator.numericAttributes(), 200, SEED);
+                            String diff = String.format(Locale.ROOT, "%.1e", check.maxDiff());
+                            if (!check.ok()) {
+                                note = "not run: differs from Vault by " + diff + " in "
+                                    + job.deck.attributeKeys().get(check.attribute());
+                            } else {
+                                note = "matched Vault on " + check.layouts() + " layouts (largest difference " + diff + ")";
+                                stats = SpeedRun.run(job.problem, steps, runs, SEED, () -> this.cancelled, variant, job.fastProblem);
+                            }
+                        }
+                    } else {
+                        stats = SpeedRun.run(job.problem, steps, runs, SEED, () -> this.cancelled, variant);
+                    }
+                    if (stats != null && stats.cancelled()) {
                         break outer;
                     }
                     Row row = new Row(job.label, variant, job.deck.slotCount(), job.deck.kindCount(), job.deck.totalCards(),
-                        job.deck.attributeKeys().size(), stats);
+                        job.deck.attributeKeys().size(), stats, job.settings, note);
                     this.rows.add(row);
+                    if (stats != null) {
+                        this.known.merge(row.deck + "|" + row.settings, stats.bestScore(), Math::max);
+                    }
                     this.write(row, steps, runs);
                 }
             }
@@ -267,13 +316,91 @@ final class SpeedTest {
         }
         this.headerChecked = true;
         SpeedRun.Stats s = row.stats;
-        lines.add(String.join(",",
-            this.runId, version(), row.variant.id(), csv(row.deck), String.valueOf(row.slots), String.valueOf(row.kinds),
-            String.valueOf(row.cards), String.valueOf(row.attributes), String.valueOf(runs), String.valueOf(steps),
-            number(s.wallNanos() / 1.0e6), String.valueOf(s.scoreCalls()), number(s.scoreNanos() / 1.0e6),
+        String head = String.join(",", this.runId, version(), row.variant.id(), csv(row.deck), String.valueOf(row.slots),
+            String.valueOf(row.kinds), String.valueOf(row.cards), String.valueOf(row.attributes), String.valueOf(runs),
+            String.valueOf(steps));
+        String numbers = s == null ? ",,,,,,,,,,"
+            : String.join(",", number(s.wallNanos() / 1.0e6), String.valueOf(s.scoreCalls()), number(s.scoreNanos() / 1.0e6),
             number(s.microsPerCall()), number(s.scoreShare()), number(s.repeatShare()), number(s.bestScore()),
-            String.valueOf(s.agree()), String.valueOf(s.runs()), String.valueOf(s.cancelled()), String.valueOf(s.vaultCalls())));
+            String.valueOf(s.agree()), String.valueOf(s.runs()), String.valueOf(s.cancelled()), String.valueOf(s.vaultCalls()));
+        lines.add(head + "," + numbers + "," + row.settings + "," + csv(row.note));
         Files.write(path, lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+
+    /**
+     * The best score of every deck in the file under each settings
+     * fingerprint (lines from before fingerprints have none, so they count for
+     * nothing). Reads the columns by the header above each block of lines.
+     */
+    private void readKnown() {
+        Path path = file();
+        if (!Files.exists(path)) {
+            return;
+        }
+        try {
+            List<String> header = null;
+            for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                List<String> fields = splitCsv(line);
+                if (line.startsWith("run,")) {
+                    header = fields;
+                    continue;
+                }
+                if (header == null) {
+                    continue;
+                }
+                int deck = header.indexOf("deck");
+                int best = header.indexOf("best_score");
+                int settings = header.indexOf("settings");
+                if (deck < 0 || best < 0 || settings < 0 || fields.size() <= Math.max(deck, Math.max(best, settings))) {
+                    continue;
+                }
+                try {
+                    double score = Double.parseDouble(fields.get(best));
+                    this.known.merge(fields.get(deck) + "|" + fields.get(settings), score, Math::max);
+                } catch (NumberFormatException e) {
+                    // A variant that did not run: no score.
+                }
+            }
+        } catch (IOException e) {
+            // Without the history, best known starts from this test.
+        }
+    }
+
+    /** One CSV line's fields: commas inside quotes stay, doubled quotes become one. */
+    static List<String> splitCsv(String line) {
+        List<String> out = new ArrayList<>();
+        StringBuilder field = new StringBuilder();
+        boolean quoted = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (quoted) {
+                if (c == '"' && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                    field.append('"');
+                    i++;
+                } else if (c == '"') {
+                    quoted = false;
+                } else {
+                    field.append(c);
+                }
+            } else if (c == '"') {
+                quoted = true;
+            } else if (c == ',') {
+                out.add(field.toString());
+                field.setLength(0);
+            } else {
+                field.append(c);
+            }
+        }
+        out.add(field.toString());
+        return out;
+    }
+
+    /** The best score found for this row's deck under its settings, in the file or this test; NaN if none. */
+    double known(Row row) {
+        return this.known.getOrDefault(row.deck + "|" + row.settings, Double.NaN);
     }
 
     /** The mod's version from its jar, or "dev" when run from the workspace. */

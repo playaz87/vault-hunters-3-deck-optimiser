@@ -29,7 +29,14 @@ public final class SpeedRun {
          * could mix two layouts up). The same scores come back, so the search
          * runs exactly as the baseline's: same layouts, same best score.
          */
-        CACHE("cache");
+        CACHE("cache"),
+        /**
+         * The search scores with the fast scorer (plain arrays, Vault's rules);
+         * the layouts it finds are scored by Vault at the end, so the best
+         * score is Vault's. Run only once the fast scorer has matched Vault's
+         * totals on a sample of layouts (see check).
+         */
+        FAST("fast");
 
         private final String id;
 
@@ -79,9 +86,22 @@ public final class SpeedRun {
         return run(problem, iterations, restarts, seed, cancelled, Variant.BASELINE);
     }
 
-    /** As above, run the variant's way. */
+    /** As above, run the variant's way (not FAST: that needs the fast scorer's problem too). */
     public static Stats run(Problem problem, int iterations, int restarts, long seed, BooleanSupplier cancelled, Variant variant) {
-        Counting counting = new Counting(problem, variant == Variant.CACHE);
+        return run(problem, iterations, restarts, seed, cancelled, variant, null);
+    }
+
+    /**
+     * As above. With FAST, the search scores with fast and the results are
+     * scored by problem (Vault) at the end; vaultCalls then counts only those.
+     */
+    public static Stats run(Problem problem, int iterations, int restarts, long seed, BooleanSupplier cancelled, Variant variant,
+                            Problem fast) {
+        boolean useFast = variant == Variant.FAST;
+        if (useFast && fast == null) {
+            throw new IllegalArgumentException("FAST needs the fast scorer's problem");
+        }
+        Counting counting = new Counting(useFast ? fast : problem, variant == Variant.CACHE);
         long started = System.nanoTime();
         List<Annealer.Result> raw = new ArrayList<>();
         boolean stopped = false;
@@ -94,11 +114,88 @@ public final class SpeedRun {
             }));
         }
         stopped |= cancelled.getAsBoolean();
-        List<Annealer.Result> merged = Annealer.merge(counting, raw);
+        // With the fast scorer, Vault scores what the runs found: the best score is always Vault's.
+        List<Annealer.Result> merged = Annealer.merge(useFast ? problem : counting, raw);
         long wall = System.nanoTime() - started;
         return new Stats(wall, counting.calls, counting.nanos, counting.distinct(),
             merged.isEmpty() ? Double.NaN : merged.get(0).score(), Annealer.agreeing(raw, merged), raw.size(), stopped,
-            counting.vaultCalls);
+            useFast ? raw.size() : counting.vaultCalls);
+    }
+
+    /**
+     * The fast scorer checked against Vault on sample layouts.
+     *
+     * @param layouts   layouts compared
+     * @param maxDiff   the largest difference in any compared total, relative to max(1, |Vault's total|)
+     * @param attribute the attribute it was in (-1 if none differed)
+     * @param ok        every compared total within TOLERANCE
+     */
+    public record Check(int layouts, double maxDiff, int attribute, boolean ok) {
+    }
+
+    /** Vault adds in float, we add in double: a difference up to this (relative) is rounding, not a mistake. */
+    public static final double TOLERANCE = 1.0e-5;
+
+    /**
+     * Compares the fast scorer's totals with Vault's on the deck as it is and
+     * on random legal layouts: every total of an attribute marked in compare,
+     * not just the weighted score, so a mistake in a stat with no weight is
+     * found too.
+     */
+    public static Check check(Problem shape, java.util.function.Function<int[], double[]> vaultTotals, FastScorer fast,
+                              boolean[] compare, int samples, long seed) {
+        java.util.Random random = new java.util.Random(seed);
+        double[] mine = new double[fast.attributeCount()];
+        double worst = 0.0;
+        int worstAttribute = -1;
+        for (int n = 0; n <= samples; n++) {
+            int[] layout = n == 0 ? shape.current().clone() : randomLayout(shape, random);
+            double[] theirs = vaultTotals.apply(layout);
+            fast.totals(layout, mine);
+            for (int a = 0; a < Math.min(theirs.length, mine.length); a++) {
+                if (a < compare.length && !compare[a]) {
+                    continue;
+                }
+                double diff = Math.abs(theirs[a] - mine[a]) / Math.max(1.0, Math.abs(theirs[a]));
+                if (diff > worst) {
+                    worst = diff;
+                    worstAttribute = a;
+                }
+            }
+        }
+        return new Check(samples + 1, worst, worstAttribute, worst <= TOLERANCE);
+    }
+
+    /** A random legal layout: each slot, in random order, gets a kind that may go there with a copy left, or stays empty (1 in 5). */
+    static int[] randomLayout(Problem shape, java.util.Random random) {
+        int slots = shape.slotCount();
+        int kinds = shape.kindCount();
+        int[] layout = new int[slots];
+        java.util.Arrays.fill(layout, -1);
+        int[] left = new int[kinds];
+        for (int kind = 0; kind < kinds; kind++) {
+            left[kind] = shape.available(kind);
+        }
+        List<Integer> order = new ArrayList<>();
+        for (int slot = 0; slot < slots; slot++) {
+            order.add(slot);
+        }
+        java.util.Collections.shuffle(order, random);
+        for (int slot : order) {
+            if (kinds == 0 || random.nextInt(5) == 0) {
+                continue;
+            }
+            int start = random.nextInt(kinds);
+            for (int i = 0; i < kinds; i++) {
+                int kind = (start + i) % kinds;
+                if (left[kind] > 0 && shape.allowed(slot, kind)) {
+                    layout[slot] = kind;
+                    left[kind]--;
+                    break;
+                }
+            }
+        }
+        return layout;
     }
 
     /**

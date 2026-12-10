@@ -1271,14 +1271,14 @@ final class OptimizerOverlay {
         for (int i = 0; i < colX.length; i++) {
             colX[i] = tableX + nameW + i * colW;
         }
-        String[] heads = {"Time", "Calls", "µs/call", "Vault", "Repeats", "Score", "Agreed", "vs base"};
+        String[] heads = {"Time", "Calls", "µs/call", "Vault", "Known", "Score", "Agreed", "vs base"};
         String[][] tips = {
             {"The whole search of this deck: every run, one after another", "§7Best splits the runs over its threads, so it finishes sooner."},
             {"Layouts scored", "§7Every step of every run, the clean-up and the merge."},
             {"Average time to score one layout", "§7Vault's own deck scoring plus our weights and caps;", "§7with a cache, its lookups too."},
             {"Share of the time spent scoring layouts", "§7The rest is the search itself. High means faster scoring", "§7is what would speed the search up."},
-            {"Layouts scored again", "§7Share of the score calls on a layout already scored in this", "§7deck's search: what a score cache could save."},
-            {"Best layout's score", "§7Red when a variant's differs from the baseline's for that deck:", "§7a faster search should still find as good."},
+            {"Best known score for this deck", "§7The highest any run has found for it with the same settings", "§7(weights, caps and cards), in the file or this test."},
+            {"Best layout's score (always Vault's)", "§7Green: as good as the best known. Orange: below it.", "§7Red: a variant found less than the baseline did on that deck."},
             {"Runs that ended on the best score", "§7Most agreeing: the best is very likely as good as it gets."},
             {"Time compared with the baseline on the same deck", "§7Below 1 is faster. Each deck runs every variant back to back."}};
         int headY = statusY + ROW + 2;
@@ -1307,25 +1307,42 @@ final class OptimizerOverlay {
             boolean base = row.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE;
             SpeedTest.Row baseRow = null;
             for (SpeedTest.Row other : rows) {
-                if (other.deck().equals(row.deck()) && other.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE) {
+                if (other.deck().equals(row.deck()) && other.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE
+                    && other.stats() != null) {
                     baseRow = other;
                 }
             }
+            double known = test.known(row);
             if (inside(mouseX, mouseY, tableX, ry - 1, width - 8 - tableX, ROW)) {
                 GuiComponent.fill(pose, tableX - 2, ry - 1, width - 8, ry + ROW - 1, 0x25FFFFFF);
                 if (tooltip == null) {
-                    tooltip = List.of(new TextComponent(row.deck() + " (" + row.variant().id() + ")"),
-                        new TextComponent("§7" + row.slots() + " slots, " + row.cards() + " cards (" + row.kinds() + " different), "
-                            + row.attributes() + " stats"),
-                        new TextComponent("§7" + stats.runs() + " runs, " + stats.scoreCalls() + " layouts scored, "
+                    List<Component> lines = new ArrayList<>();
+                    lines.add(new TextComponent(row.deck() + " (" + row.variant().id() + ")"));
+                    lines.add(new TextComponent("§7" + row.slots() + " slots, " + row.cards() + " cards (" + row.kinds() + " different), "
+                        + row.attributes() + " stats; settings " + row.settings()));
+                    if (stats != null) {
+                        lines.add(new TextComponent("§7" + stats.runs() + " runs, " + stats.scoreCalls() + " layouts scored, "
                             + stats.distinct() + " of them different, " + stats.vaultCalls() + " scored by Vault"));
+                    }
+                    if (!row.note().isEmpty()) {
+                        lines.add(new TextComponent((stats == null ? "§c" : "§7") + row.note()));
+                    }
+                    tooltip = lines;
                 }
             }
             String name = base ? row.deck() : "   " + row.variant().id();
             font.draw(pose, font.plainSubstrByWidth(name, nameW - 4), tableX, ry, base ? 0x9FD0FF : GREY);
+            if (stats == null) {
+                font.draw(pose, font.plainSubstrByWidth(row.note(), width - 8 - colX[0]), colX[0], ry, ORANGE);
+                continue;
+            }
             this.speedCells(pose, font, colX, ry, stats.wallNanos(), stats.scoreCalls(), stats.scoreNanos(), stats.distinct(), WHITE);
-            boolean differs = baseRow != null && !base && Math.abs(baseRow.stats().bestScore() - stats.bestScore()) > 1.0e-6;
-            font.draw(pose, number(stats.bestScore()), colX[5], ry, differs ? RED : WHITE);
+            if (!Double.isNaN(known)) {
+                font.draw(pose, number(known), colX[4], ry, GREY);
+            }
+            boolean belowBase = baseRow != null && !base && stats.bestScore() < baseRow.stats().bestScore() - 1.0e-6;
+            boolean atKnown = Double.isNaN(known) || stats.bestScore() >= known - 1.0e-6;
+            font.draw(pose, number(stats.bestScore()), colX[5], ry, belowBase ? RED : atKnown ? GREEN : ORANGE);
             font.draw(pose, stats.agree() + "/" + stats.runs(), colX[6], ry, GREY);
             if (!base && baseRow != null) {
                 this.versusBase(pose, font, colX[7], ry, stats.wallNanos(), baseRow.stats().wallNanos());
@@ -1342,7 +1359,7 @@ final class OptimizerOverlay {
                 long distinct = 0;
                 int decks = 0;
                 for (SpeedTest.Row row : rows) {
-                    if (row.variant() == variant) {
+                    if (row.variant() == variant && row.stats() != null) {
                         wall += row.stats().wallNanos();
                         calls += row.stats().scoreCalls();
                         scoreNanos += row.stats().scoreNanos();
@@ -1363,9 +1380,9 @@ final class OptimizerOverlay {
                     // Only decks both have finished count: a stopped test may leave the last deck without its variant.
                     long sameDecks = 0;
                     for (SpeedTest.Row row : rows) {
-                        if (row.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE) {
+                        if (row.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE && row.stats() != null) {
                             for (SpeedTest.Row other : rows) {
-                                if (other.variant() == variant && other.deck().equals(row.deck())) {
+                                if (other.variant() == variant && other.deck().equals(row.deck()) && other.stats() != null) {
                                     sameDecks += row.stats().wallNanos();
                                 }
                             }
@@ -1392,13 +1409,12 @@ final class OptimizerOverlay {
         font.draw(pose, String.format(Locale.ROOT, "%.2f×", ratio), x, y, ratio < 0.98 ? GREEN : ratio > 1.02 ? RED : GREY);
     }
 
-    /** Time, calls, µs per call, Vault share and repeats for one speed-test row (or the total). */
+    /** Time, calls, µs per call and the share of time spent scoring, for one speed-test row (or the total). */
     private void speedCells(PoseStack pose, Font font, int[] colX, int y, long wall, long calls, long scoreNanos, long distinct, int colour) {
         font.draw(pose, String.format(Locale.ROOT, "%.1f s", wall / 1.0e9), colX[0], y, colour);
         font.draw(pose, calls >= 10_000 ? (calls / 1000) + "k" : String.valueOf(calls), colX[1], y, colour);
         font.draw(pose, calls == 0 ? "-" : String.format(Locale.ROOT, "%.1f", scoreNanos / 1000.0 / calls), colX[2], y, colour);
         font.draw(pose, wall == 0 ? "-" : Math.round(100.0 * Math.min(1.0, (double) scoreNanos / wall)) + "%", colX[3], y, colour);
-        font.draw(pose, calls == 0 ? "-" : Math.round(100.0 * (1.0 - (double) distinct / calls)) + "%", colX[4], y, colour);
     }
 
     private static String seconds(long nanos) {
