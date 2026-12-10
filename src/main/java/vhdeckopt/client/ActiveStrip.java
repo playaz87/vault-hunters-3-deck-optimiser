@@ -394,6 +394,15 @@ final class ActiveStrip {
                 queue.focus(focus, this.owner.weights());
             }
         }
+        if (queue != null) {
+            // What you are looking at gets a deeper search once its full search is done: the gold deck,
+            // your Active deck and the plans listed for it.
+            queue.refine(goldIndex, this.owner.weights());
+            queue.refine(activeIndex, this.owner.weights());
+            for (BestPanel.PlanView plan : this.owner.activePlans()) {
+                queue.refine(plan.index(), this.owner.weights());
+            }
+        }
         SearchQueue.Deck mine = queue != null && activeIndex >= 0 ? queue.deck(activeIndex) : null;
         this.active.collect(queue, activeIndex, null);
         this.preview.collect(queue, goldIndex, mine);
@@ -782,6 +791,50 @@ final class ActiveStrip {
         font.draw(pose, font.plainSubstrByWidth(text, w - 4), x + 3, y + 1, progress.running() ? WHITE : GREY);
     }
 
+    /**
+     * "refining..." at the right end of a box's title while any of these decks'
+     * deeper searches (see SearchQueue.refine) is still to finish, with how far
+     * it has got on hover.
+     */
+    private void refiningMark(PoseStack pose, Font font, int right, int y, SearchQueue queue, List<Integer> decks, int mouseX,
+                              int mouseY) {
+        if (queue == null) {
+            return;
+        }
+        int waiting = 0;
+        double done = 0.0;
+        for (int index : decks) {
+            if (index < 0 || index >= queue.decks().size()) {
+                continue;
+            }
+            SearchQueue.Deck deck = queue.deck(index);
+            if (deck.refining()) {
+                waiting++;
+                done += deck.full == null ? 0.0 : deck.refineProgress();
+            }
+        }
+        if (waiting == 0) {
+            return;
+        }
+        // The dots move, so it reads as still working.
+        String label = "refining" + ".".repeat(1 + (int) (System.currentTimeMillis() / 400L % 3));
+        int lw = font.width("refining...");
+        this.small(pose, font, label, right - lw * 3 / 4, y + 1, GREY, lw);
+        if (inside(mouseX, mouseY, right - lw * 3 / 4, y, lw * 3 / 4, 9)) {
+            this.tooltip = List.of(new TextComponent("Still searching deeper"),
+                new TextComponent("§7What you are looking at gets a longer search once the full"),
+                new TextComponent("§7one is done: a better layout may still turn up here."),
+                new TextComponent("§7" + (int) (100 * done / waiting) + "% done" + (waiting > 1 ? " (" + waiting + " decks)" : "")));
+        }
+    }
+
+    /** Whether the Active deck's deeper search is still to finish (Apply says so). */
+    private boolean activeRefining() {
+        SearchQueue queue = this.owner.queue();
+        int index = this.owner.activeIndex();
+        return queue != null && index >= 0 && index < queue.decks().size() && queue.deck(index).refining();
+    }
+
     /** A search's progress bar, for a deck whose full search is not done. */
     private static void progress(PoseStack pose, Font font, int x, int y, int w, SearchQueue.Deck deck, boolean rough) {
         double done = deck.fullProgress();
@@ -803,9 +856,10 @@ final class ActiveStrip {
         int w = this.boxW() - 10;
         int y = top + 5;
         font.draw(pose, "Preview layouts", x, y, GOLD);
-        y += 11;
         SearchQueue queue = this.owner.queue();
         int gold = queue == null ? -1 : this.owner.selectedIndex();
+        this.refiningMark(pose, font, x + w, y, queue, gold < 0 ? List.of() : List.of(gold), mouseX, mouseY);
+        y += 11;
         String why;
         if (gold < 0) {
             font.draw(pose, font.plainSubstrByWidth("Pick a deck type in Best.", w), x, y, GREY);
@@ -919,9 +973,17 @@ final class ActiveStrip {
         int w = this.boxW() - 10;
         int y = top + 5;
         font.draw(pose, "Active layouts", x, y, colour & 0xFFFFFF);
-        y += 11;
         SearchQueue queue = this.owner.queue();
         int activeIndex = this.owner.activeIndex();
+        if (activeIndex >= 0) {
+            List<Integer> looked = new ArrayList<>();
+            looked.add(activeIndex);
+            for (BestPanel.PlanView plan : this.owner.activePlans()) {
+                looked.add(plan.index());
+            }
+            this.refiningMark(pose, font, x + w, y, queue, looked, mouseX, mouseY);
+        }
+        y += 11;
         if (queue == null || activeIndex < 0) {
             boolean waiting = this.owner.activeWaiting();
             font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : waiting ? "The deck in the binder:" : "No Active deck.", w), x, y, GREY);
@@ -1177,7 +1239,8 @@ final class ActiveStrip {
         }
         boolean hover = inside(mouseX, mouseY, x, y, w, h);
         double gain = box.scoring.score(target.totals()) - box.nowScore();
-        String label = this.applyArmed ? "Confirm: move " + target.changes() + " slots"
+        boolean refining = this.activeRefining();
+        String label = this.applyArmed ? (refining ? "Confirm: still refining" : "Confirm: move " + target.changes() + " slots")
             : "Apply #" + number + (gain >= 0 ? " §a+" : " §c") + OptimizerOverlay.number(gain) + " §7(" + target.changes()
             + (target.changes() == 1 ? " move)" : " moves)");
         GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : colour);
@@ -1188,10 +1251,15 @@ final class ActiveStrip {
         if (hover) {
             // Left of the button, so its label (and the Confirm text) stays readable.
             this.tooltipRight = x - 3;
-            this.tooltip = List.of(new TextComponent("Have the server move the cards into layout #" + number),
+            List<Component> lines = new ArrayList<>(List.of(new TextComponent("Have the server move the cards into layout #" + number),
                 new TextComponent("§7Cards come from the deck, the binder and your inventory."),
                 new TextComponent("§7Cards leaving the deck go into the binder."),
-                new TextComponent("§7Everything moves or nothing does. Click twice to confirm."));
+                new TextComponent("§7Everything moves or nothing does. Click twice to confirm.")));
+            if (refining) {
+                lines.add(new TextComponent("§eStill refining: a better layout may turn up in a moment."));
+                lines.add(new TextComponent("§eApply now, or wait for \"refining\" to go."));
+            }
+            this.tooltip = lines;
         }
     }
 

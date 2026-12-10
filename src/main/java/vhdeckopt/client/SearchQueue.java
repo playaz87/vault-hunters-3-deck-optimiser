@@ -97,6 +97,33 @@ final class SearchQueue {
         volatile int fastState = FAST_UNCHECKED;
         final Object fastLock = new Object();
 
+        /**
+         * A deeper search once the full one is done, for a deck you are looking
+         * at (in the preview or the Active box): as many runs again, each with
+         * REFINE_STEPS times the steps. Its results join the full search's.
+         */
+        volatile boolean refineWanted;
+        volatile boolean refined;
+        private int refineAssigned;
+        private int refineDone;
+        private final Deque<Integer> refineRetry = new ArrayDeque<>();
+        private final List<Annealer.Result> refineRaw = new ArrayList<>();
+        private double[] refineParts = new double[0];
+
+        /** Whether a deeper search is wanted and not finished yet (its full search may still be running). */
+        boolean refining() {
+            return this.refineWanted && !this.refined && this.captureError == null;
+        }
+
+        /** How far the deeper search has got, 0 to 1. */
+        synchronized double refineProgress() {
+            double sum = 0.0;
+            for (double part : this.refineParts) {
+                sum += part;
+            }
+            return this.refineParts.length == 0 ? 0.0 : sum / this.refineParts.length;
+        }
+
         /** Whether this deck's searches score with the fast scorer. */
         boolean usesFast() {
             return this.fast != null && this.fastState == FAST_OK;
@@ -144,8 +171,12 @@ final class SearchQueue {
         }
     }
 
-    private record Unit(Deck deck, boolean full, int restart, VaultAdapter.Evaluator evaluator, Problem problem, int generation) {
+    private record Unit(Deck deck, boolean full, int restart, VaultAdapter.Evaluator evaluator, Problem problem, int generation,
+                        boolean refine) {
     }
+
+    /** A refining run's steps, as a multiple of a full search run's. */
+    private static final int REFINE_STEPS = 3;
 
     static final int FAST_UNCHECKED = 0;
     static final int FAST_OK = 1;
@@ -285,11 +316,16 @@ final class SearchQueue {
 
     private void logSearch(Deck deck, boolean full, double wallMs, double workMs, double wastedMs, List<Annealer.Result> results,
                            int agreed) {
+        this.logSearch(deck, full, wallMs, workMs, wastedMs, results, agreed, full ? "full" : "quick");
+    }
+
+    private void logSearch(Deck deck, boolean full, double wallMs, double workMs, double wastedMs, List<Annealer.Result> results,
+                           int agreed, String search) {
         if (!this.logged || deck.problem == null) {
             return;
         }
         int cores = deck.choice.cores() == null ? 0 : deck.choice.cores().size();
-        BestLog.add(new BestLog.Entry(this.session, this.sinceBegin(), full ? "full" : "quick", what(deck), deck.choice.label(),
+        BestLog.add(new BestLog.Entry(this.session, this.sinceBegin(), search, what(deck), deck.choice.label(),
             deck.problem.slotCount(), deck.problem.kindCount(), cores, full ? this.restarts : 1,
             full ? this.iterations : this.quickIterations, wallMs, workMs, wastedMs,
             results == null || results.isEmpty() ? Double.NaN : results.get(0).score(), agreed, this.threads.size(), 0,
@@ -498,6 +534,9 @@ final class SearchQueue {
             deck.fullNanos = old.fullNanos;
             deck.fullAgree = old.fullAgree;
             deck.fullRuns = old.fullRuns;
+            // A deeper search already done comes along; one not done is started again if still wanted.
+            deck.refineWanted = old.refineWanted;
+            deck.refined = old.refined;
             deck.quickAssigned = true;
             deck.fullAssigned = old.full != null ? this.restarts : 0;
             deck.fullDone = old.full != null ? this.restarts : 0;
@@ -519,6 +558,12 @@ final class SearchQueue {
                 deck.fullParts = new double[0];
                 deck.quick = null;
                 deck.full = null;
+                deck.refined = false;
+                deck.refineAssigned = 0;
+                deck.refineDone = 0;
+                deck.refineRetry.clear();
+                deck.refineRaw.clear();
+                deck.refineParts = new double[0];
                 deck.version++;
             }
             this.quickStart = System.nanoTime();
@@ -786,6 +831,13 @@ final class SearchQueue {
         if (unit != null) {
             return unit;
         }
+        // Then the deeper searches of what you are looking at.
+        for (Deck deck : this.decks) {
+            unit = this.refineUnit(deck);
+            if (unit != null) {
+                return unit;
+            }
+        }
         for (Deck deck : this.decks) {
             unit = deck.background ? null : this.quickUnit(deck);
             if (unit != null) {
@@ -824,7 +876,8 @@ final class SearchQueue {
         }
         deck.quickAssigned = true;
         VaultAdapter.Evaluator evaluator = deck.free.poll();
-        return new Unit(deck, false, 0, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum), this.generation);
+        return new Unit(deck, false, 0, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum), this.generation,
+            false);
     }
 
     private Unit fullUnit(Deck deck) {
@@ -844,7 +897,49 @@ final class SearchQueue {
         if (deck.index == this.focus) {
             this.updateYield();
         }
-        return new Unit(deck, true, restart, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum), this.generation);
+        return new Unit(deck, true, restart, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required, deck.resourceMinimum), this.generation,
+            false);
+    }
+
+    /** Guarded by the queue: a run of a deck's deeper search, once its full search is done, or null. */
+    private Unit refineUnit(Deck deck) {
+        if (!deck.refineWanted || deck.refined || !deck.captured() || deck.full == null || deck.free.isEmpty()
+            || (deck.refineAssigned >= this.restarts && deck.refineRetry.isEmpty())) {
+            return null;
+        }
+        if (deck.refineAssigned == 0 && deck.refineRetry.isEmpty()) {
+            deck.refineParts = new double[this.restarts];
+            deck.refineRaw.clear();
+            deck.refineDone = 0;
+        }
+        VaultAdapter.Evaluator evaluator = deck.free.poll();
+        // Restart numbers after the full search's: other random starts.
+        int run = deck.refineRetry.isEmpty() ? deck.refineAssigned++ : deck.refineRetry.poll();
+        return new Unit(deck, true, this.restarts + run, evaluator, problem(deck.problem, evaluator, deck.scoring, deck.required,
+            deck.resourceMinimum), this.generation, true);
+    }
+
+    /**
+     * Asks for a deeper search of this deck once its full search is done (it is
+     * in the preview or the Active box). Client thread; cheap to call every frame.
+     */
+    void refine(int index, Weights weights) {
+        if (index < 0 || index >= this.decks.size()) {
+            return;
+        }
+        Deck deck = this.decks.get(index);
+        if (deck.refineWanted) {
+            return;
+        }
+        this.capture(deck, weights);
+        synchronized (this) {
+            deck.refineWanted = true;
+            deck.quickOnly = false;
+            if (deck.captured()) {
+                this.addEvaluators(deck, this.fullWorkers());
+            }
+            this.notifyAll();
+        }
     }
 
     /** Runs one piece of work; true when it stopped early to give way to the focus. */
@@ -870,7 +965,15 @@ final class SearchQueue {
             return gaveWay[0];
         };
         try {
-            DoubleConsumer progress = unit.full ? p -> {
+            DoubleConsumer progress = unit.refine ? p -> {
+                synchronized (deck) {
+                    double[] parts = deck.refineParts;
+                    int run = unit.restart - this.restarts;
+                    if (!this.stale(unit) && run >= 0 && run < parts.length) {
+                        parts[run] = p;
+                    }
+                }
+            } : unit.full ? p -> {
                 synchronized (deck) {
                     double[] parts = deck.fullParts;
                     if (!this.stale(unit) && unit.restart < parts.length) {
@@ -885,7 +988,7 @@ final class SearchQueue {
             // A quick run gets one clean-up pass; on a big deck the full clean-up costs more than the run.
             // The fast scorer once it has been checked against Vault for this deck, with more steps for the time it saves.
             Problem searchWith = this.fastProblem(unit);
-            int steps = unit.full ? this.iterations : this.quickIterations;
+            int steps = (unit.full ? this.iterations : this.quickIterations) * (unit.refine ? REFINE_STEPS : 1);
             if (searchWith != unit.problem) {
                 steps *= this.fastSteps;
             }
@@ -908,12 +1011,23 @@ final class SearchQueue {
         }
 
         List<Annealer.Result> toMerge = null;
+        List<Annealer.Result> toRefine = null;
+        /** The full search's list as it stands (a deck taken over from an earlier queue has no runs of its own). */
+        List<Annealer.Result> refineKeep = null;
         long spent = System.nanoTime() - started;
         boolean quickDone = false;
         synchronized (this) {
             if (unit.generation == this.generation && (gaveWay[0] || heldOut[0])) {
                 // Stopped for the focus (or held): run it again later, from the start.
-                if (unit.full) {
+                if (unit.refine) {
+                    deck.refineRetry.add(unit.restart - this.restarts);
+                    synchronized (deck) {
+                        int run = unit.restart - this.restarts;
+                        if (run >= 0 && run < deck.refineParts.length) {
+                            deck.refineParts[run] = 0.0;
+                        }
+                    }
+                } else if (unit.full) {
                     deck.fullWasted += spent;
                     deck.retry.add(unit.restart);
                     synchronized (deck) {
@@ -926,7 +1040,17 @@ final class SearchQueue {
                     deck.quickPart = 0.0;
                 }
             } else if (unit.generation == this.generation) {
-                if (unit.full) {
+                if (unit.refine) {
+                    if (result != null) {
+                        deck.refineRaw.add(result);
+                    }
+                    deck.refineDone++;
+                    if (deck.refineDone >= this.restarts) {
+                        toRefine = new ArrayList<>(deck.fullRaw);
+                        toRefine.addAll(deck.refineRaw);
+                        refineKeep = deck.full == null ? List.of() : new ArrayList<>(deck.full);
+                    }
+                } else if (unit.full) {
                     deck.fullWork += spent;
                     if (result != null) {
                         deck.fullRaw.add(result);
@@ -974,6 +1098,36 @@ final class SearchQueue {
         }
         if (quickDone) {
             this.logSearch(deck, false, spent / 1.0e6, spent / 1.0e6, 0.0, deck.quick, 0);
+        }
+        if (toRefine != null) {
+            // The full search's runs and the deeper ones together, scored by Vault: the list can only get better.
+            List<Annealer.Result> refinedResults = null;
+            int agree = 0;
+            try {
+                List<Annealer.Result> all = new ArrayList<>(toRefine);
+                all.addAll(refineKeep);
+                refinedResults = Annealer.merge(unit.problem, all);
+                // Agreement counts runs only, not the list kept.
+                agree = Annealer.agreeing(toRefine, refinedResults);
+            } catch (Throwable t) {
+                refinedResults = null;
+            }
+            boolean refinedNow = false;
+            synchronized (this) {
+                if (unit.generation == this.generation) {
+                    if (refinedResults != null && !refinedResults.isEmpty()) {
+                        deck.full = refinedResults;
+                        deck.fullAgree = agree;
+                        deck.fullRuns = toRefine.size();
+                    }
+                    deck.refined = true;
+                    deck.version++;
+                    refinedNow = true;
+                }
+            }
+            if (refinedNow) {
+                this.logSearch(deck, true, spent / 1.0e6, spent / 1.0e6, 0.0, deck.full, agree, "refine");
+            }
         }
         synchronized (this) {
             deck.free.add(unit.evaluator);
