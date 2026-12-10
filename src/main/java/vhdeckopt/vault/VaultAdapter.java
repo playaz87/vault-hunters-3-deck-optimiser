@@ -11,11 +11,20 @@ import iskallia.vault.integration.IntegrationCurios;
 import iskallia.vault.core.card.Card;
 import iskallia.vault.core.card.CardDeck;
 import iskallia.vault.core.card.CardEntry;
+import iskallia.vault.core.card.CardNeighborType;
 import iskallia.vault.core.card.CardPos;
 import iskallia.vault.core.card.modifier.card.CardModifier;
+import iskallia.vault.core.card.modifier.card.GearCardModifier;
+import iskallia.vault.core.card.modifier.card.GreedCardModifier;
 import iskallia.vault.core.card.modifier.deck.BountyDeckModifier;
 import iskallia.vault.core.card.modifier.deck.DeckModifier;
+import iskallia.vault.core.card.modifier.deck.DummyDeckModifier;
+import iskallia.vault.core.card.modifier.deck.GlobalDeckModifier;
 import iskallia.vault.core.card.modifier.deck.ISlotModifier;
+import iskallia.vault.core.card.modifier.deck.NonFoilEfficiencyDeckModifier;
+import iskallia.vault.core.card.modifier.deck.ResourceDoubleDeckModifier;
+import iskallia.vault.core.card.modifier.deck.ResourceRequirementDeckModifier;
+import iskallia.vault.core.card.modifier.deck.StatEfficiencyDeckModifier;
 import iskallia.vault.core.random.JavaRandom;
 import iskallia.vault.gear.attribute.VaultGearAttribute;
 import iskallia.vault.gear.attribute.VaultGearAttributeInstance;
@@ -473,6 +482,12 @@ public final class VaultAdapter {
         }
         DeckModifier<?> modifier = DeckSocketItem.getDeckModifier(stack).orElse(null);
         return modifier == null ? null : String.valueOf(modifier.getId());
+    }
+
+    /** Whether this core's value is set by the whole deck (Stat Efficiency: colours; Non-Foil Efficiency: non-foil cards). */
+    public static boolean isCountCore(ItemStack stack) {
+        DeckModifier<?> modifier = isCore(stack) ? DeckSocketItem.getDeckModifier(stack).orElse(null) : null;
+        return modifier instanceof StatEfficiencyDeckModifier || modifier instanceof NonFoilEfficiencyDeckModifier;
     }
 
     /** Whether socketing this core picks its slots at random (so a real deck may differ from the preview). */
@@ -1289,7 +1304,165 @@ public final class VaultAdapter {
         return card.getEntries().isEmpty() ? null : card.writeNbt().orElse(null);
     }
 
-    /** One distinct card; identical cards share a kind and add to its count. */
+    // ---- The dev card report: how each card's value depends on where it sits ----
+
+    /** Gives the same whatever else is in the deck and wherever it sits. */
+    public static final String SHAPE_FIXED = "fixed";
+    /** Depends on how many matching cards the whole deck holds, not where they sit. */
+    public static final String SHAPE_COUNT = "count";
+    /** Depends on matching cards in its row, column, around it and so on. */
+    public static final String SHAPE_NEIGHBOUR = "neighbour";
+    /** Only Vault's own scoring can say (a Greed card, a modifier of another kind, or one we cannot read). */
+    public static final String SHAPE_VAULT = "vault-only";
+    /** Gives no stats (resource and task cards, say). */
+    public static final String SHAPE_NONE = "no stats";
+
+    /**
+     * A card's shape for the card report: which of the SHAPE_ kinds it is, and
+     * what decided it (for example "scaler: ROW, COLUMN").
+     */
+    public record CardShape(String shape, String detail, int tier) {
+    }
+
+    /**
+     * Reads a card's entries the way Vault scores them (CardEntry.getSnapshotAttributes):
+     * a condition and a scaler, each a list of filters for the card's tier.
+     * A filter with no neighbour types counts over the whole deck; one with
+     * neighbour types counts around the card. Greed changes other cards'
+     * values by position, so it is Vault-only.
+     */
+    public static CardShape cardShape(ItemStack stack) {
+        if (!isCard(stack)) {
+            return new CardShape(SHAPE_NONE, "not a card", 0);
+        }
+        int tier = 0;
+        try {
+            Card card = CardItem.getCard(stack);
+            tier = card.getTier();
+            boolean stats = false;
+            boolean count = false;
+            boolean neighbour = false;
+            boolean vault = false;
+            List<String> details = new ArrayList<>();
+            for (CardEntry entry : card.getEntries()) {
+                CardModifier<?> modifier = entry.getModifier();
+                if (modifier == null) {
+                    continue;
+                }
+                if (modifier instanceof GreedCardModifier) {
+                    vault = true;
+                    details.add("greed");
+                    continue;
+                }
+                if (modifier.getSnapshotAttributes(tier).isEmpty()) {
+                    continue;
+                }
+                stats = true;
+                if (!(modifier instanceof GearCardModifier)) {
+                    vault = true;
+                    details.add(modifier.getClass().getSimpleName());
+                    continue;
+                }
+                for (Object property : new Object[]{entry.getCondition(), entry.getScaler()}) {
+                    if (property == null) {
+                        continue;
+                    }
+                    String name = property == entry.getCondition() ? "condition" : "scaler";
+                    List<?> filters = tierFilters(property, tier);
+                    if (filters == null) {
+                        vault = true;
+                        details.add(name + ": unreadable");
+                        continue;
+                    }
+                    for (Object filter : filters) {
+                        java.lang.reflect.Field field = filter.getClass().getDeclaredField("neighborFilter");
+                        field.setAccessible(true);
+                        Set<?> around = (Set<?>) field.get(filter);
+                        if (around == null) {
+                            count = true;
+                            details.add(name + ": whole deck");
+                        } else {
+                            neighbour = true;
+                            details.add(name + ": " + around.stream().map(String::valueOf).sorted()
+                                .collect(java.util.stream.Collectors.joining(" ")));
+                        }
+                    }
+                }
+            }
+            String shape = vault ? SHAPE_VAULT : neighbour ? SHAPE_NEIGHBOUR : count ? SHAPE_COUNT : stats ? SHAPE_FIXED : SHAPE_NONE;
+            return new CardShape(shape, String.join("; ", details), tier);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return new CardShape(SHAPE_VAULT, "unreadable: " + e, tier);
+        }
+    }
+
+    // ---- The dev core report: how each core changes the cards' values ----
+
+    /** Multiplies each card it applies to (by its colour or group) by the same amount, wherever it sits. */
+    public static final String CORE_PER_CARD = "per card";
+    /** Multiplies cards by an amount set by the whole deck (how many colours, how many non-foil cards). */
+    public static final String CORE_COUNT = "count";
+    /** Multiplies the cards in the slots it picked: depends on position (Empyreal). */
+    public static final String CORE_SLOT = "slot";
+    /** Resource cards only (Bounty and the like): no weighted stats. */
+    public static final String CORE_RESOURCE = "resource";
+    /** Does nothing to the cards' values. */
+    public static final String CORE_NONE = "none";
+
+    /**
+     * One core in a deck, for the core report. Vault multiplies each card's
+     * stats by the product of every core's getModifierValue for that card
+     * (CardDeck.getModifierValue), so the shape says what that value depends on.
+     */
+    public record CoreShape(String name, String shape, float value, String kind) {
+    }
+
+    /** The cores in a deck (as it would be searched: a core trial with its core added), each with its shape. Client thread. */
+    public static List<CoreShape> coreShapes(DeckChoice choice) {
+        List<CoreShape> out = new ArrayList<>();
+        try {
+            CardDeck deck = buildDeck(choice);
+            if (deck == null) {
+                return out;
+            }
+            for (DeckModifier<?> modifier : deck.getModifiers()) {
+                String shape = modifier instanceof ISlotModifier ? CORE_SLOT
+                    : modifier instanceof GlobalDeckModifier ? CORE_PER_CARD
+                    : modifier instanceof StatEfficiencyDeckModifier || modifier instanceof NonFoilEfficiencyDeckModifier ? CORE_COUNT
+                    : modifier instanceof BountyDeckModifier || modifier instanceof ResourceDoubleDeckModifier
+                        || modifier instanceof ResourceRequirementDeckModifier ? CORE_RESOURCE
+                    : modifier instanceof DummyDeckModifier ? CORE_NONE
+                    : SHAPE_VAULT;
+                String name = modifier.getName() != null && !modifier.getName().isEmpty() ? modifier.getName()
+                    : modifier.getId() != null ? modifier.getId() : modifier.getClass().getSimpleName();
+                out.add(new CoreShape(name, shape, modifier.getModifierValue(), modifier.getClass().getSimpleName()));
+            }
+        } catch (RuntimeException e) {
+            out.add(new CoreShape("unreadable: " + e, SHAPE_VAULT, Float.NaN, "?"));
+        }
+        return out;
+    }
+
+    private static Object field(Object owner, String name) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(owner);
+    }
+
+    /** A scaler's or condition's filters for this tier (its private filters map, read as Vault does), or null. */
+    private static List<?> tierFilters(Object property, int tier) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = property.getClass().getDeclaredField("filters");
+        field.setAccessible(true);
+        Object map = field.get(property);
+        if (!(map instanceof Map<?, ?>)) {
+            return null;
+        }
+        @SuppressWarnings("unchecked")
+        Map<Integer, List<?>> filters = (Map<Integer, List<?>>) map;
+        return CardEntry.getForTier(filters, tier).orElse(List.of());
+    }
+
+        /** One distinct card; identical cards share a kind and add to its count. */
     private static final class Kind {
         final ItemStack stack;
         final CompoundTag key;
@@ -1661,6 +1834,433 @@ public final class VaultAdapter {
                     this.deck.addModifier(modifier, JavaRandom.ofScrambled(seed++));
                 }
             }
+        }
+
+        /**
+         * The fast scorer for this deck: Vault's rules for these cards in plain
+         * arrays (see FastScorer), or null with the reason in why when the deck
+         * has something it does not do yet: cores, Greed, card conditions, or a
+         * modifier other than a plain stat. Uses this evaluator's deck copy to
+         * read the slots' neighbours, so call it before searching with it.
+         */
+        public vhdeckopt.search.FastScorer fastScorer(StringBuilder why) {
+            try {
+                int slots = this.problem.slotCount();
+                int kinds = this.problem.kindCount();
+                Card[] cards = new Card[kinds];
+                for (int kind = 0; kind < kinds; kind++) {
+                    cards[kind] = this.copy(kind, 0);
+                }
+                // Each slot's neighbours of each type, from Vault's own code, as slot indexes.
+                int[] empty = new int[slots];
+                java.util.Arrays.fill(empty, -1);
+                this.place(empty);
+                CardNeighborType[] types = CardNeighborType.values();
+                List<List<Set<CardPos>>> raw = new ArrayList<>();
+                for (CardNeighborType type : types) {
+                    List<Set<CardPos>> perSlot = new ArrayList<>();
+                    for (int slot = 0; slot < slots; slot++) {
+                        perSlot.add(type.get(this.positions[slot], this.deck));
+                    }
+                    raw.add(perSlot);
+                }
+                // Which of those positions Vault finds a card at, asked of Vault itself: with a card in
+                // just that slot, does its lookup find it? (An arcane slot is never found by a position
+                // worked out from x and y, so an arcane card never counts for a neighbour type.)
+                java.util.Map<CardPos, Integer> found = new IdentityHashMap<>();
+                for (int slot = 0; slot < slots; slot++) {
+                    int kind = -1;
+                    for (int k = 0; k < kinds && kind < 0; k++) {
+                        if (this.problem.allowed(slot, k)) {
+                            kind = k;
+                        }
+                    }
+                    if (kind < 0) {
+                        // No card of yours may go here: it is always empty, so it never counts.
+                        continue;
+                    }
+                    int[] one = empty.clone();
+                    one[slot] = kind;
+                    this.place(one);
+                    for (List<Set<CardPos>> perSlot : raw) {
+                        for (Set<CardPos> set : perSlot) {
+                            for (CardPos pos : set) {
+                                if (pos.x == this.positions[slot].x && pos.y == this.positions[slot].y && this.deck.getCard(pos).isPresent()) {
+                                    found.put(pos, slot);
+                                }
+                            }
+                        }
+                    }
+                }
+                this.place(empty);
+                int[][][] near = new int[types.length][slots][];
+                for (int t = 0; t < types.length; t++) {
+                    for (int slot = 0; slot < slots; slot++) {
+                        near[t][slot] = raw.get(t).get(slot).stream().filter(found::containsKey).mapToInt(found::get).toArray();
+                    }
+                }
+                vhdeckopt.search.FastScorer.Entry[][] entries = new vhdeckopt.search.FastScorer.Entry[kinds][];
+                // Each stat's value type, as its cards give it: the merge rule is tried in that type.
+                byte[] attrTypes = new byte[this.problem.attributeKeys.size()];
+                java.util.Arrays.fill(attrTypes, (byte) -1);
+                for (int kind = 0; kind < kinds; kind++) {
+                    Card card = cards[kind];
+                    int tier = card.getTier();
+                    List<vhdeckopt.search.FastScorer.Entry> list = new ArrayList<>();
+                    for (CardEntry entry : card.getEntries()) {
+                        CardModifier<?> modifier = entry.getModifier();
+                        if (modifier == null) {
+                            continue;
+                        }
+                        if (modifier instanceof GreedCardModifier) {
+                            why.append("a Greed card");
+                            return null;
+                        }
+                        List<Integer> attrs = new ArrayList<>();
+                        List<Double> values = new ArrayList<>();
+                        List<Byte> valueTypes = new ArrayList<>();
+                        for (VaultGearAttributeInstance<?> instance : modifier.getSnapshotAttributes(tier)) {
+                            Integer index = this.problem.attributeIndex.get(instance.getAttribute());
+                            Object value = instance.getValue();
+                            byte type = value instanceof Float ? vhdeckopt.search.FastScorer.FLOAT
+                                : value instanceof Double ? vhdeckopt.search.FastScorer.DOUBLE
+                                : value instanceof Integer ? vhdeckopt.search.FastScorer.INT
+                                : value instanceof Long ? vhdeckopt.search.FastScorer.LONG : -1;
+                            if (index == null || type < 0) {
+                                // Not a number (an ability's level): never weighted, so left out.
+                                continue;
+                            }
+                            attrs.add(index);
+                            values.add(((Number) value).doubleValue());
+                            valueTypes.add(type);
+                            if (attrTypes[index] < 0) {
+                                attrTypes[index] = type;
+                            }
+                        }
+                        if (attrs.isEmpty()) {
+                            continue;
+                        }
+                        if (!(modifier instanceof GearCardModifier)) {
+                            why.append("a ").append(modifier.getClass().getSimpleName());
+                            return null;
+                        }
+                        if (entry.getCondition() != null) {
+                            List<?> conditions = tierFilters(entry.getCondition(), tier);
+                            if (conditions == null || !conditions.isEmpty()) {
+                                why.append("a card with a condition");
+                                return null;
+                            }
+                        }
+                        vhdeckopt.search.FastScorer.Filter[] filters = null;
+                        if (entry.getScaler() != null) {
+                            List<?> scalerFilters = tierFilters(entry.getScaler(), tier);
+                            if (scalerFilters == null) {
+                                why.append("a scaler we cannot read");
+                                return null;
+                            }
+                            filters = new vhdeckopt.search.FastScorer.Filter[scalerFilters.size()];
+                            for (int f = 0; f < filters.length; f++) {
+                                filters[f] = this.fastFilter(scalerFilters.get(f), cards, near, slots);
+                            }
+                        }
+                        int[] a = new int[attrs.size()];
+                        double[] v = new double[attrs.size()];
+                        byte[] ty = new byte[attrs.size()];
+                        for (int i = 0; i < a.length; i++) {
+                            a[i] = attrs.get(i);
+                            v[i] = values.get(i);
+                            ty[i] = valueTypes.get(i);
+                        }
+                        list.add(new vhdeckopt.search.FastScorer.Entry(a, v, ty, filters));
+                    }
+                    entries[kind] = list.toArray(new vhdeckopt.search.FastScorer.Entry[0]);
+                }
+                java.util.function.DoubleBinaryOperator[] mergers =
+                    new java.util.function.DoubleBinaryOperator[this.problem.attributeKeys.size()];
+                for (Map.Entry<VaultGearAttribute<?>, Integer> stat : this.problem.attributeIndex.entrySet()) {
+                    int index = stat.getValue();
+                    if (attrTypes[index] >= 0) {
+                        mergers[index] = mergerFor(stat.getKey(), attrTypes[index]);
+                    }
+                }
+                vhdeckopt.search.FastScorer.Cores cores = this.fastCores(cards, slots, empty, why);
+                if (cores == null) {
+                    return null;
+                }
+                return new vhdeckopt.search.FastScorer(slots, this.problem.attributeKeys.size(), entries, mergers, cores);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                why.append("could not read the cards: ").append(e);
+                return null;
+            }
+        }
+
+        /**
+         * The deck's cores for the fast scorer, in the deck's order, or null with
+         * the reason in why for a core it does not know. A Global or slot core
+         * (a dummy one, and the resource ones: Bounty, Resource Double, Resource
+         * Requirement) does not depend on the rest of the layout: its value
+         * for each kind in each slot is read from Vault. The count cores are
+         * worked out per layout (FastScorer.multiplier), from what is recorded
+         * here about each kind, as Vault's own code reads it.
+         */
+        private vhdeckopt.search.FastScorer.Cores fastCores(Card[] cards, int slots, int[] empty, StringBuilder why) {
+            List<DeckModifier<?>> modifiers = new ArrayList<>(this.deck.getModifiers());
+            int kinds = cards.length;
+            vhdeckopt.search.FastScorer.Core[] cores = new vhdeckopt.search.FastScorer.Core[modifiers.size()];
+            this.place(empty);
+            for (int m = 0; m < cores.length; m++) {
+                DeckModifier<?> modifier = modifiers.get(m);
+                if (modifier instanceof StatEfficiencyDeckModifier) {
+                    cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.COLOURS, modifier.getModifierValue(), null);
+                } else if (modifier instanceof NonFoilEfficiencyDeckModifier) {
+                    cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.NON_FOIL, modifier.getModifierValue(), null);
+                } else if (modifier instanceof GlobalDeckModifier || modifier instanceof ISlotModifier || modifier instanceof DummyDeckModifier
+                    || modifier instanceof BountyDeckModifier || modifier instanceof ResourceDoubleDeckModifier
+                    || modifier instanceof ResourceRequirementDeckModifier) {
+                    // The resource cores give every card 1 (from the jar): they change no stat. Read from Vault all the same.
+                    float[][] table = new float[slots][kinds];
+                    for (int slot = 0; slot < slots; slot++) {
+                        for (int kind = 0; kind < kinds; kind++) {
+                            table[slot][kind] = this.problem.allowed(slot, kind)
+                                ? modifier.getModifierValue(cards[kind], this.positions[slot], this.deck) : 1.0F;
+                        }
+                    }
+                    cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.TABLE, 0.0F, table);
+                } else {
+                    why.append("a ").append(modifier.getClass().getSimpleName()).append(" core");
+                    return null;
+                }
+            }
+            long[] colours = new long[kinds];
+            boolean[] stat = new boolean[kinds];
+            boolean[] statOrEvo = new boolean[kinds];
+            boolean[] nonFoil = new boolean[kinds];
+            for (int kind = 0; kind < kinds; kind++) {
+                Card card = cards[kind];
+                for (CardEntry.Color colour : card.getColors()) {
+                    colours[kind] |= 1L << colour.ordinal();
+                }
+                stat[kind] = card.getGroups().contains("Stat");
+                statOrEvo[kind] = stat[kind] || card.getGroups().contains("Evolution");
+                nonFoil[kind] = !card.getEntries().isEmpty() && !card.hasGroup("Foil");
+            }
+            return new vhdeckopt.search.FastScorer.Cores(cores, colours, stat, statOrEvo, nonFoil);
+        }
+
+        /**
+         * How Vault merges two values of this stat (its comparator), for the
+         * fast scorer: null when it just adds them (most stats, kept on the
+         * fast path) or keeps every value apart (no comparator: the total is
+         * their sum all the same); otherwise Vault's own merge, NaN where it
+         * refuses. "Just adds" is found by trying a few pairs.
+         */
+        @SuppressWarnings("unchecked")
+        private static java.util.function.DoubleBinaryOperator mergerFor(VaultGearAttribute<?> attribute, byte type) {
+            iskallia.vault.gear.comparator.VaultGearAttributeComparator<Object> comparator =
+                (iskallia.vault.gear.comparator.VaultGearAttributeComparator<Object>) attribute.getAttributeComparator();
+            if (comparator == null) {
+                return null;
+            }
+            java.util.function.DoubleBinaryOperator merger = (x, y) -> {
+                Object merged = comparator.merge(boxed(x, type), boxed(y, type)).orElse(null);
+                return merged instanceof Number number ? number.doubleValue() : Double.NaN;
+            };
+            double[][] pairs = {{0.05, 0.05}, {3.0, 4.0}, {1.5, 2.25}, {0.3, 0.7}, {-1.0, 2.0}, {12.0, 0.25}};
+            for (double[] pair : pairs) {
+                double got = merger.applyAsDouble(pair[0], pair[1]);
+                double sum = ((Number) boxed(((Number) boxed(pair[0], type)).doubleValue() + ((Number) boxed(pair[1], type)).doubleValue(),
+                    type)).doubleValue();
+                if (Double.isNaN(got) || got != sum) {
+                    return merger;
+                }
+            }
+            return null;
+        }
+
+        private static Object boxed(double value, byte type) {
+            switch (type) {
+                case vhdeckopt.search.FastScorer.FLOAT:
+                    return (float) value;
+                case vhdeckopt.search.FastScorer.INT:
+                    return (int) value;
+                case vhdeckopt.search.FastScorer.LONG:
+                    return (long) value;
+                default:
+                    return value;
+            }
+        }
+
+        /** One scaler filter as Vault applies it (CardScaler.getFrequency and getFilteredCards). */
+        private vhdeckopt.search.FastScorer.Filter fastFilter(Object filter, Card[] cards, int[][][] near, int slots)
+            throws ReflectiveOperationException {
+            Set<?> around = (Set<?>) field(filter, "neighborFilter");
+            Set<?> tiers = (Set<?>) field(filter, "tierFilter");
+            Set<?> colours = (Set<?>) field(filter, "colorFilter");
+            Set<?> groups = (Set<?>) field(filter, "groupFilter");
+            int[][] slotsAround = new int[slots][];
+            for (int slot = 0; slot < slots; slot++) {
+                java.util.LinkedHashSet<Integer> seen = new java.util.LinkedHashSet<>();
+                if (around == null) {
+                    // No neighbour types: every slot of the deck but its own.
+                    for (int other = 0; other < slots; other++) {
+                        if (other != slot) {
+                            seen.add(other);
+                        }
+                    }
+                } else {
+                    for (Object type : around) {
+                        for (int other : near[((CardNeighborType) type).ordinal()][slot]) {
+                            seen.add(other);
+                        }
+                    }
+                }
+                slotsAround[slot] = seen.stream().mapToInt(Integer::intValue).toArray();
+            }
+            // Per kind: how many of its entries this filter counts (Vault counts entries, not cards).
+            int[] match = new int[cards.length];
+            for (int kind = 0; kind < cards.length; kind++) {
+                Card card = cards[kind];
+                if (tiers != null && !tiers.contains(card.getTier())) {
+                    continue;
+                }
+                for (CardEntry entry : card.getEntries()) {
+                    boolean colourOk = colours == null || colours.stream().anyMatch(c -> entry.getColors().contains(c));
+                    boolean groupOk = groups == null || groups.stream().anyMatch(g -> entry.getGroups().contains(g));
+                    if (colourOk && groupOk) {
+                        match[kind]++;
+                    }
+                }
+            }
+            return new vhdeckopt.search.FastScorer.Filter(slotsAround, match);
+        }
+
+        /**
+         * For the fast scorer's check report: card by card, what each slot of
+         * this layout adds to one stat by Vault's own code (each entry's count
+         * from its scaler and the values it gives) against the fast scorer's
+         * count and values; lines that differ are marked. Then the stat's total
+         * both ways, and Vault's total before its merge rule (a plain sum).
+         */
+        public List<String> explainStat(int[] layout, int attribute, vhdeckopt.search.FastScorer fast) {
+            List<String> out = new ArrayList<>();
+            double vaultTotal = this.totals(layout)[attribute];
+            double plainSum = 0.0;
+            double fastSum = 0.0;
+            this.place(layout);
+            for (int slot = 0; slot < layout.length; slot++) {
+                if (layout[slot] < 0) {
+                    continue;
+                }
+                CardPos pos = this.positions[slot];
+                Card card = this.deck.getCard(pos).orElse(null);
+                if (card == null) {
+                    continue;
+                }
+                StringBuilder vault = new StringBuilder();
+                double vaultValue = 0.0;
+                for (CardEntry entry : card.getEntries()) {
+                    int count = entry.getScaler() == null ? 1 : entry.getScaler().getFrequency(card.getTier(), pos, this.deck);
+                    double given = 0.0;
+                    boolean gives = false;
+                    for (VaultGearAttributeInstance<?> instance : entry.getSnapshotAttributes(card.getTier(), pos, this.deck)) {
+                        Integer index = this.problem.attributeIndex.get(instance.getAttribute());
+                        if (index != null && index == attribute) {
+                            given += numeric(instance.getValue());
+                            gives = true;
+                        }
+                    }
+                    if (gives || entry.getModifier() != null && entry.getModifier().getSnapshotAttributes(card.getTier()).stream()
+                        .anyMatch(i -> java.util.Objects.equals(this.problem.attributeIndex.get(i.getAttribute()), attribute))) {
+                        vault.append(" count ").append(count).append(" gives ").append(given);
+                        vaultValue += given;
+                    }
+                }
+                double fastValue = 0.0;
+                StringBuilder mine = new StringBuilder();
+                for (double[] part : fast.explain(layout, slot, attribute)) {
+                    mine.append(" count ").append((int) part[0]).append(" x ").append(part[1]);
+                    fastValue += part[0] * part[1];
+                }
+                if (vault.length() == 0 && mine.length() == 0) {
+                    continue;
+                }
+                plainSum += vaultValue;
+                fastSum += fastValue;
+                boolean differs = Math.abs(vaultValue - fastValue) > 1.0e-6 * Math.max(1.0, Math.abs(vaultValue));
+                List<String> detail = differs ? this.explainCounts(layout, slot, card, attribute, fast) : List.of();
+                out.add((differs ? "DIFFERS " : "        ") + "slot " + pos.x + "," + pos.y
+                    + (pos.allowedGroups == null || pos.allowedGroups.isEmpty() ? "" : " " + pos.allowedGroups) + " "
+                    + card.getFirstName().getString() + " (tier " + card.getTier() + "): Vault" + vault + " = " + vaultValue
+                    + " | fast" + mine + " = " + fastValue);
+                out.addAll(detail);
+            }
+            out.add("total: Vault " + vaultTotal + " (plain sum of the cards' values " + plainSum + "), fast " + fastSum
+                + (fast.hasMerger(attribute) ? " before its merge rule" : ""));
+            return out;
+        }
+
+        /**
+         * For a card that differs: each filter of its scaler (its neighbour
+         * types and its tier, colour and group tests), the slots Vault's own
+         * code picks for it (CardScaler.getFilteredCards) with the card in
+         * each, and the slots the fast scorer counted.
+         */
+        private List<String> explainCounts(int[] layout, int slot, Card card, int attribute, vhdeckopt.search.FastScorer fast) {
+            List<String> out = new ArrayList<>();
+            CardPos pos = this.positions[slot];
+            try {
+                for (CardEntry entry : card.getEntries()) {
+                    if (entry.getScaler() == null) {
+                        continue;
+                    }
+                    List<?> filters = tierFilters(entry.getScaler(), card.getTier());
+                    if (filters == null) {
+                        out.add("    scaler filters unreadable");
+                        continue;
+                    }
+                    for (int f = 0; f < filters.size(); f++) {
+                        Object filter = filters.get(f);
+                        out.add("    filter " + f + ": neighbours " + field(filter, "neighborFilter") + ", tiers " + field(filter, "tierFilter")
+                            + ", colours " + field(filter, "colorFilter") + ", groups " + field(filter, "groupFilter"));
+                        java.lang.reflect.Method picked = iskallia.vault.core.card.CardScaler.class.getDeclaredMethod("getFilteredCards",
+                            CardPos.class, CardDeck.class, filter.getClass());
+                        picked.setAccessible(true);
+                        StringBuilder vault = new StringBuilder("      Vault's slots:");
+                        for (Object o : (Set<?>) picked.invoke(null, pos, this.deck, filter)) {
+                            CardPos at = (CardPos) o;
+                            Card there = this.deck.getCard(at).orElse(null);
+                            vault.append(" (").append(at.x).append(",").append(at.y)
+                                .append(at.allowedGroups == null || at.allowedGroups.isEmpty() ? "" : " " + at.allowedGroups).append(" ")
+                                .append(there == null ? "empty" : there.getFirstName().getString() + " t" + there.getTier()
+                                    + " colours " + there.getColors() + " groups " + there.getGroups())
+                                .append(")");
+                        }
+                        out.add(vault.toString());
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                out.add("    could not read Vault's filters: " + e);
+            }
+            StringBuilder mine = new StringBuilder("      fast counted:");
+            for (int[] c : fast.counted(layout, slot, attribute)) {
+                CardPos at = this.positions[c[1]];
+                Card there = this.deck.getCard(at).orElse(null);
+                mine.append(" (filter ").append(c[0]).append(": ").append(at.x).append(",").append(at.y).append(" ")
+                    .append(there == null ? "?" : there.getFirstName().getString() + " t" + there.getTier()
+                        + " colours " + there.getColors() + " groups " + there.getGroups())
+                    .append(" x").append(c[2]).append(")");
+            }
+            out.add(mine.toString());
+            return out;
+        }
+
+        /** Whether attribute i is a number (the fast scorer's check compares those totals). */
+        public boolean[] numericAttributes() {
+            boolean[] out = new boolean[this.problem.attributeKeys.size()];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = this.problem.isNumeric(i);
+            }
+            return out;
         }
 
         /** Attribute totals for a layout, indexed like DeckProblem.attributeKeys(). */

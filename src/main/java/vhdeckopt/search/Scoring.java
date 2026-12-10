@@ -37,6 +37,20 @@ public final class Scoring {
         return !Double.isNaN(cap) && total > cap + 1.0e-9;
     }
 
+    /**
+     * A short id of what this scoring counts: weights, caps and norms (the norms
+     * come from the cards, so new cards change it too). Two scores compare only
+     * when their fingerprints match.
+     */
+    public String fingerprint() {
+        long h = 1125899906842597L;
+        for (int i = 0; i < this.perUnit.length; i++) {
+            h = 31 * h + Double.doubleToLongBits(this.perUnit[i]);
+            h = 31 * h + Double.doubleToLongBits(this.caps[i]);
+        }
+        return String.format("%08x", (int) (h ^ (h >>> 32)));
+    }
+
     public double score(double[] totals) {
         double sum = 0.0;
         for (int i = 0; i < totals.length; i++) {

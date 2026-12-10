@@ -129,6 +129,8 @@ final class OptimizerOverlay {
     private int hiddenTies;
     /** The right-hand side lists every deck with its search results. */
     private boolean decksView;
+    /** The right-hand side shows the dev speed tests (SpeedTest). */
+    private boolean speedView;
     private String error;
 
     OptimizerOverlay(BinderCache cache) {
@@ -343,6 +345,8 @@ final class OptimizerOverlay {
     }
 
     void close() {
+        // A speed test only runs while this panel is open: closing it lets Best search again.
+        SpeedTest.stop();
         if (this.queue != null) {
             this.queue.close();
             this.queue = null;
@@ -544,6 +548,7 @@ final class OptimizerOverlay {
             barX += this.button(pose, barX, BAR_Y, 64, view, mouseX, mouseY, () -> {
                 this.statsView = !this.statsView;
                 this.decksView = false;
+                this.speedView = false;
                 this.scroll = 0;
             }) + 4;
         }
@@ -556,6 +561,16 @@ final class OptimizerOverlay {
             }
             barX += this.button(pose, barX, BAR_Y, 56, this.decksView ? "Back" : "All decks", mouseX, mouseY, () -> {
                 this.decksView = !this.decksView;
+                this.speedView = false;
+                this.scroll = 0;
+            }) + 4;
+            if (inside(mouseX, mouseY, barX, BAR_Y, 66, 14)) {
+                tooltip = List.of(new TextComponent("Dev: time the search of every deck type"),
+                    new TextComponent("§7Results also go to config/" + SpeedTest.FILE_NAME + "."));
+            }
+            barX += this.button(pose, barX, BAR_Y, 66, this.speedView ? "Back" : "Speed tests", mouseX, mouseY, () -> {
+                this.speedView = !this.speedView;
+                this.decksView = false;
                 this.scroll = 0;
             }) + 4;
         }
@@ -760,7 +775,9 @@ final class OptimizerOverlay {
 
         // Right-hand side.
         int tableX = x + LEFT_W + 8;
-        List<Component> rightTip = this.decksView
+        List<Component> rightTip = this.speedView
+            ? this.drawSpeed(pose, font, tableX, width, bottom, mouseX, mouseY)
+            : this.decksView
             ? this.drawDecks(pose, font, tableX, width, bottom, mouseX, mouseY)
             : this.statsView
             ? this.drawDeckStats(pose, font, tableX, width, bottom, current, shown)
@@ -1121,6 +1138,15 @@ final class OptimizerOverlay {
             } else if (deck.fullRunning()) {
                 font.draw(pose, (int) (deck.fullProgress() * 100) + "%", fullX, ry, 0x9F8FE0);
             }
+            // V: this deck is searched with Vault's own scoring, not the fast scorer.
+            boolean onVault = deck.captured() && (deck.fast == null || deck.fastState == SearchQueue.FAST_FAILED);
+            if (onVault) {
+                font.draw(pose, "V", width - 8 - font.width("V"), ry, ORANGE);
+                if (inside(mouseX, mouseY, width - 8 - font.width("V") - 2, ry - 1, font.width("V") + 4, ROW)) {
+                    tooltip = List.of(new TextComponent("Searched with Vault's own scoring"),
+                        new TextComponent("§7Not the fast scorer: " + deck.fastWhy));
+                }
+            }
             final int index = deck.index;
             this.regions.add(new Region(tableX, ry - 1, width - 8 - tableX, ROW, () -> this.open(index)));
         }
@@ -1133,6 +1159,271 @@ final class OptimizerOverlay {
 
     private static String millis(long nanos) {
         return Math.round(nanos / 1.0e6) + " ms";
+    }
+
+    /**
+     * The dev speed tests: a Run/Stop button, how far the test has got, and
+     * one row per deck type timed. Returns a tooltip or null.
+     */
+    private List<Component> drawSpeed(PoseStack pose, Font font, int tableX, int width, int bottom, int mouseX, int mouseY) {
+        List<Component> tooltip = null;
+        SpeedTest test = SpeedTest.last();
+        boolean running = test != null && test.isRunning();
+        String title = "Speed tests (dev)";
+        font.draw(pose, title, tableX, TOP, YELLOW);
+        int buttonX = tableX + font.width(title) + 8;
+        if (inside(mouseX, mouseY, buttonX, TOP - 3, 40, 14)) {
+            tooltip = running
+                ? List.of(new TextComponent("Stop the test"),
+                    new TextComponent("§7The deck it is on is not written. Decks done stay in the file."))
+                : List.of(new TextComponent("Time a full search of every deck in the set"),
+                    new TextComponent("§7Pick the set with the Set button. One deck at a time, on one thread,"),
+                    new TextComponent("§7with the same runs and steps as a full search and a fixed seed."),
+                    new TextComponent("§7This panel stops searching while it runs, and carries on after."),
+                    new TextComponent("§7Closing this panel stops it."),
+                    new TextComponent("§7Each deck runs every variant back to back (the baseline, then"),
+                    new TextComponent("§7each idea), each adding a line to config/" + SpeedTest.FILE_NAME + "."));
+        }
+        this.button(pose, buttonX, TOP - 3, 40, running ? "Stop" : "Run", mouseX, mouseY, () -> {
+            if (SpeedTest.running()) {
+                SpeedTest.stop();
+            } else {
+                String why = SpeedTest.start(this.queue, this.weights,
+                    VaultAdapter.statCores(this.mc.player, ClientHooks.chestCores(this.menu)));
+                if (why != null) {
+                    this.notice = why;
+                    this.noticeGood = false;
+                }
+            }
+            this.scroll = 0;
+        });
+        int cardsX = buttonX + 44;
+        if (inside(mouseX, mouseY, cardsX, TOP - 3, 44, 14)) {
+            tooltip = List.of(new TextComponent("Sort the cards and cores by what their value depends on"),
+                new TextComponent("§7Fixed: the same anywhere. Count: how many matching cards the whole deck"),
+                new TextComponent("§7holds. Neighbour: matching cards around it (row, column, and so on)."),
+                new TextComponent("§7Vault-only: Greed, or something we cannot read. No stats: resource cards."),
+                new TextComponent("§7Cores: your decks' and the core trials', by what sets their value."),
+                new TextComponent("§7One line each to config/" + CardReport.FILE_NAME + " and " + CardReport.CORES_FILE_NAME + "."));
+        }
+        this.button(pose, cardsX, TOP - 3, 44, "Cards", mouseX, mouseY, () -> {
+            String why = CardReport.make(this.queue);
+            if (why != null) {
+                this.notice = why;
+                this.noticeGood = false;
+            }
+        });
+
+        int setX = cardsX + 48;
+        String setLabel = "Set: " + SpeedTest.deckSet().label;
+        int setW = font.width(setLabel) + 12;
+        if (inside(mouseX, mouseY, setX, TOP - 3, setW, 14)) {
+            tooltip = List.of(new TextComponent("Which decks Run times"),
+                new TextComponent("§7Deck types: an empty deck of each type, no cores (what Best shows);"),
+                new TextComponent("§7the baseline and each idea."),
+                new TextComponent("§7Types + cores: each deck type that takes cores, every socket filled"),
+                new TextComponent("§7from your stat cores (count cores first); the baseline only."),
+                new TextComponent("§7Click to switch. Not while a test runs."));
+        }
+        this.button(pose, setX, TOP - 3, setW, setLabel, mouseX, mouseY, SpeedTest::nextDeckSet);
+
+        int statusY = TOP + ROW + 3;
+        CardReport cards = CardReport.last();
+        if (cards != null) {
+            StringBuilder line = new StringBuilder("Cards " + cards.cards() + ":");
+            for (String shape : CardReport.SHAPES) {
+                int[] total = cards.total(shape);
+                line.append("  ").append(shape).append(" ").append(total[0]).append(" (").append(total[1]).append(")");
+            }
+            font.draw(pose, font.plainSubstrByWidth(line.toString(), width - 8 - tableX), tableX, statusY, WHITE);
+            if (inside(mouseX, mouseY, tableX, statusY - 1, width - 8 - tableX, ROW)) {
+                tooltip = List.of(new TextComponent("Different cards, with the copies in brackets"),
+                    new TextComponent("§7Fixed and count cards are plain maths; neighbour cards need the"),
+                    new TextComponent("§7cards around them; Vault-only cards need Vault's own scoring."),
+                    new TextComponent("§7Each card is in config/" + CardReport.FILE_NAME + "."));
+            }
+            statusY += ROW;
+            StringBuilder coreLine = new StringBuilder("Cores " + cards.coreCount() + ":");
+            for (String shape : CardReport.CORE_SHAPES) {
+                coreLine.append("  ").append(shape).append(" ").append(cards.coreTotal(shape));
+            }
+            font.draw(pose, font.plainSubstrByWidth(coreLine.toString(), width - 8 - tableX), tableX, statusY, WHITE);
+            if (inside(mouseX, mouseY, tableX, statusY - 1, width - 8 - tableX, ROW)) {
+                tooltip = List.of(new TextComponent("Different cores in your decks and the core trials"),
+                    new TextComponent("§7Per card: the same for a card wherever it sits. Count: set by the"),
+                    new TextComponent("§7whole deck (colours, non-foil cards). Slot: the slots it picked"),
+                    new TextComponent("§7(Empyreal). Resource: resource cards only."),
+                    new TextComponent("§7Each core is in config/" + CardReport.CORES_FILE_NAME + "."));
+            }
+            statusY += ROW;
+            if (cards.error() != null) {
+                font.draw(pose, font.plainSubstrByWidth(cards.error(), width - 8 - tableX), tableX, statusY, RED);
+                statusY += ROW;
+            }
+        }
+        if (test == null) {
+            font.draw(pose, font.plainSubstrByWidth("Not run yet. Times are for one thread: Best splits each search over its threads.",
+                width - 8 - tableX), tableX, statusY, GREY);
+            return tooltip;
+        }
+        String status = test.status() + "  ·  " + seconds(test.nanos())
+            + (!running && !test.rows().isEmpty() ? "  ·  added to config/" + SpeedTest.FILE_NAME : "");
+        font.draw(pose, font.plainSubstrByWidth(status, width - 8 - tableX), tableX, statusY, running ? 0x9F8FE0 : GREY);
+        if (test.error() != null) {
+            statusY += ROW;
+            font.draw(pose, font.plainSubstrByWidth(test.error(), width - 8 - tableX), tableX, statusY, RED);
+        }
+
+        int colW = 42;
+        int nameW = Math.max(60, width - 8 - tableX - 8 * colW);
+        int[] colX = new int[8];
+        for (int i = 0; i < colX.length; i++) {
+            colX[i] = tableX + nameW + i * colW;
+        }
+        String[] heads = {"Time", "Calls", "µs/call", "Vault", "Known", "Score", "Agreed", "vs base"};
+        String[][] tips = {
+            {"The whole search of this deck: every run, one after another", "§7Best splits the runs over its threads, so it finishes sooner."},
+            {"Layouts scored", "§7Every step of every run, the clean-up and the merge."},
+            {"Average time to score one layout", "§7Vault's own deck scoring plus our weights and caps;", "§7with a cache, its lookups too."},
+            {"Share of the time spent scoring layouts", "§7The rest is the search itself. High means faster scoring", "§7is what would speed the search up."},
+            {"Best known score for this deck", "§7The highest any run has found for it with the same settings", "§7(weights, caps and cards), in the file or this test."},
+            {"Best layout's score (always Vault's)", "§7Green: as good as the best known. Orange: below it.", "§7Red: a variant found less than the baseline did on that deck."},
+            {"Runs that ended on the best score", "§7Most agreeing: the best is very likely as good as it gets."},
+            {"Time compared with the baseline on the same deck", "§7Below 1 is faster. Each deck runs every variant back to back."}};
+        int headY = statusY + ROW + 2;
+        font.draw(pose, "Deck", tableX, headY, YELLOW);
+        for (int i = 0; i < heads.length; i++) {
+            font.draw(pose, heads[i], colX[i], headY, YELLOW);
+            if (inside(mouseX, mouseY, colX[i], headY - 1, colW, ROW)) {
+                List<Component> lines = new ArrayList<>();
+                for (String line : tips[i]) {
+                    lines.add(new TextComponent(line));
+                }
+                tooltip = lines;
+            }
+        }
+
+        List<SpeedTest.Row> rows = test.rows();
+        List<vhdeckopt.search.SpeedRun.Variant> variants = test.variants();
+        int rowsY = headY + ROW + 1;
+        // The last lines are the totals, one per variant.
+        int visible = Math.max(1, (bottom - 2 - rowsY) / ROW - variants.size());
+        this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, rows.size() - visible)));
+        int ry = rowsY;
+        for (int i = 0; i < visible && i + this.scroll < rows.size(); i++, ry += ROW) {
+            SpeedTest.Row row = rows.get(i + this.scroll);
+            vhdeckopt.search.SpeedRun.Stats stats = row.stats();
+            boolean base = row.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE;
+            SpeedTest.Row baseRow = null;
+            for (SpeedTest.Row other : rows) {
+                if (other.deck().equals(row.deck()) && other.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE
+                    && other.stats() != null) {
+                    baseRow = other;
+                }
+            }
+            double known = test.known(row);
+            if (inside(mouseX, mouseY, tableX, ry - 1, width - 8 - tableX, ROW)) {
+                GuiComponent.fill(pose, tableX - 2, ry - 1, width - 8, ry + ROW - 1, 0x25FFFFFF);
+                if (tooltip == null) {
+                    List<Component> lines = new ArrayList<>();
+                    lines.add(new TextComponent(row.deck() + " (" + row.variant().id() + ")"));
+                    lines.add(new TextComponent("§7" + row.slots() + " slots, " + row.cards() + " cards (" + row.kinds() + " different), "
+                        + row.attributes() + " stats; settings " + row.settings()));
+                    if (stats != null) {
+                        lines.add(new TextComponent("§7" + stats.runs() + " runs, " + stats.scoreCalls() + " layouts scored, "
+                            + stats.distinct() + " of them different, " + stats.vaultCalls() + " scored by Vault"));
+                    }
+                    if (!row.note().isEmpty()) {
+                        lines.add(new TextComponent((stats == null ? "§c" : "§7") + row.note()));
+                    }
+                    tooltip = lines;
+                }
+            }
+            String name = base ? row.deck() : "   " + row.variant().id();
+            font.draw(pose, font.plainSubstrByWidth(name, nameW - 4), tableX, ry, base ? 0x9FD0FF : GREY);
+            if (stats == null) {
+                font.draw(pose, font.plainSubstrByWidth(row.note(), width - 8 - colX[0]), colX[0], ry, ORANGE);
+                continue;
+            }
+            this.speedCells(pose, font, colX, ry, stats.wallNanos(), stats.scoreCalls(), stats.scoreNanos(), stats.distinct(), WHITE);
+            if (!Double.isNaN(known)) {
+                font.draw(pose, number(known), colX[4], ry, GREY);
+            }
+            boolean belowBase = baseRow != null && !base && stats.bestScore() < baseRow.stats().bestScore() - 1.0e-6;
+            boolean atKnown = Double.isNaN(known) || stats.bestScore() >= known - 1.0e-6;
+            font.draw(pose, number(stats.bestScore()), colX[5], ry, belowBase ? RED : atKnown ? GREEN : ORANGE);
+            font.draw(pose, stats.agree() + "/" + stats.runs(), colX[6], ry, GREY);
+            if (!base && baseRow != null) {
+                this.versusBase(pose, font, colX[7], ry, stats.wallNanos(), baseRow.stats().wallNanos());
+            }
+        }
+        if (!rows.isEmpty()) {
+            ry = rowsY + Math.min(visible, rows.size()) * ROW + 1;
+            GuiComponent.fill(pose, tableX, ry - 2, width - 8, ry - 1, 0xFF4A4A58);
+            long baseWall = 0;
+            for (vhdeckopt.search.SpeedRun.Variant variant : variants) {
+                long wall = 0;
+                long calls = 0;
+                long scoreNanos = 0;
+                long distinct = 0;
+                int decks = 0;
+                for (SpeedTest.Row row : rows) {
+                    if (row.variant() == variant && row.stats() != null) {
+                        wall += row.stats().wallNanos();
+                        calls += row.stats().scoreCalls();
+                        scoreNanos += row.stats().scoreNanos();
+                        distinct += row.stats().distinct();
+                        decks++;
+                    }
+                }
+                if (decks == 0) {
+                    continue;
+                }
+                boolean base = variant == vhdeckopt.search.SpeedRun.Variant.BASELINE;
+                if (base) {
+                    baseWall = wall;
+                }
+                font.draw(pose, font.plainSubstrByWidth("All " + decks + " · " + variant.id(), nameW - 4), tableX, ry, YELLOW);
+                this.speedCells(pose, font, colX, ry, wall, calls, scoreNanos, distinct, YELLOW);
+                if (!base && baseWall > 0) {
+                    // Only decks both have finished count: a stopped test may leave the last deck without its variant.
+                    long sameDecks = 0;
+                    for (SpeedTest.Row row : rows) {
+                        if (row.variant() == vhdeckopt.search.SpeedRun.Variant.BASELINE && row.stats() != null) {
+                            for (SpeedTest.Row other : rows) {
+                                if (other.variant() == variant && other.deck().equals(row.deck()) && other.stats() != null) {
+                                    sameDecks += row.stats().wallNanos();
+                                }
+                            }
+                        }
+                    }
+                    this.versusBase(pose, font, colX[7], ry, wall, sameDecks);
+                }
+                ry += ROW;
+            }
+        }
+        if (rows.size() > visible) {
+            String more = (this.scroll + 1) + "-" + Math.min(rows.size(), this.scroll + visible) + " of " + rows.size() + " (scroll)";
+            font.draw(pose, more, width - 8 - font.width(more), DECK_Y, GREY);
+        }
+        return tooltip;
+    }
+
+    /** A variant's time as a share of the baseline's: green when faster, red when slower. */
+    private void versusBase(PoseStack pose, Font font, int x, int y, long wall, long baseWall) {
+        if (baseWall <= 0) {
+            return;
+        }
+        double ratio = (double) wall / baseWall;
+        font.draw(pose, String.format(Locale.ROOT, "%.2f×", ratio), x, y, ratio < 0.98 ? GREEN : ratio > 1.02 ? RED : GREY);
+    }
+
+    /** Time, calls, µs per call and the share of time spent scoring, for one speed-test row (or the total). */
+    private void speedCells(PoseStack pose, Font font, int[] colX, int y, long wall, long calls, long scoreNanos, long distinct, int colour) {
+        font.draw(pose, String.format(Locale.ROOT, "%.1f s", wall / 1.0e9), colX[0], y, colour);
+        font.draw(pose, calls >= 10_000 ? (calls / 1000) + "k" : String.valueOf(calls), colX[1], y, colour);
+        font.draw(pose, calls == 0 ? "-" : String.format(Locale.ROOT, "%.1f", scoreNanos / 1000.0 / calls), colX[2], y, colour);
+        font.draw(pose, wall == 0 ? "-" : Math.round(100.0 * Math.min(1.0, (double) scoreNanos / wall)) + "%", colX[3], y, colour);
     }
 
     private static String seconds(long nanos) {

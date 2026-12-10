@@ -64,6 +64,12 @@ final class BestPanel {
     /** Best core mixes per deck type: how many get a quick search (from the sort), and then a full one. */
     private static final int QUICK_MIXES = 5;
     private static final int FULL_MIXES = 2;
+    /**
+     * Your Active deck's plans that get a full search: as many as the Active
+     * box lists (the three best), so none of them is a quick pass's rough
+     * number. A full search with the fast scorer costs about a second.
+     */
+    private static final int FULL_PLANS = 3;
     /** Scoring mixes runs on the game's thread: at most this much of each tick. */
     private static final long SORT_BUDGET = 4_000_000L;
     private static final int CELL = 18;
@@ -171,7 +177,7 @@ final class BestPanel {
     /**
      * The hunt for what to socket into your Active deck, by Vault's rules (see
      * VaultAdapter.corePlans): every plan scored on the deck's best layout, the
-     * top QUICK_MIXES searched quickly, the best FULL_MIXES of those in full;
+     * top QUICK_MIXES searched quickly, the best FULL_PLANS of those in full;
      * the same steps as CoreHunt.
      */
     private static final class PlanHunt {
@@ -478,7 +484,7 @@ final class BestPanel {
                 ready.add(plan);
             }
             ready.sort((a, b) -> Double.compare(bestScore(this.queue.deck(b.index())), bestScore(this.queue.deck(a.index()))));
-            for (int i = 0; i < Math.min(FULL_MIXES, ready.size()); i++) {
+            for (int i = 0; i < Math.min(FULL_PLANS, ready.size()); i++) {
                 this.queue.wantFull(ready.get(i).index(), this.weights);
             }
             hunt.fullPicked = true;
@@ -701,6 +707,10 @@ final class BestPanel {
         this.mixesNanos += spent;
         if (hunt.sorted()) {
             hunt.evaluator = null;
+            // Dev: the sort of this type's mixes, on the client thread in slices of SORT_BUDGET per tick.
+            BestLog.add(new BestLog.Entry(this.queue.session(), this.queue.sinceBegin(), "sort", "core mixes", hunt.typeLabel,
+                deck.problem.slotCount(), deck.problem.kindCount(), 0, 0, 0, Double.NaN, hunt.sortNanos / 1.0e6, 0.0,
+                Double.NaN, 0, 1, hunt.mixes.size(), "vault"));
         }
     }
 
@@ -1068,6 +1078,8 @@ final class BestPanel {
         this.autoCaps = OptimizerOverlay.readAutoCaps(this.mc.player);
         // Stats only for now: required cards and the Bounty target are left out (see SearchQueue).
         this.queue = new SearchQueue(choices, spare, this.autoCaps, this.weights, true, true);
+        // Dev: every search Best runs goes to config/vhdeckopt-best-log.csv (see BestLog).
+        this.queue.logToBestLog();
         // Previews may use every card you have: the cards in all your decks (the binder's slot, the
         // one you wear, those in your inventory) exist whichever slot their deck is in. So this pool is
         // the same whichever deck is Active. Your Active deck's own layouts keep to the binder, your
