@@ -1860,10 +1860,47 @@ public final class VaultAdapter {
                 java.util.Arrays.fill(empty, -1);
                 this.place(empty);
                 CardNeighborType[] types = CardNeighborType.values();
+                List<List<Set<CardPos>>> raw = new ArrayList<>();
+                for (CardNeighborType type : types) {
+                    List<Set<CardPos>> perSlot = new ArrayList<>();
+                    for (int slot = 0; slot < slots; slot++) {
+                        perSlot.add(type.get(this.positions[slot], this.deck));
+                    }
+                    raw.add(perSlot);
+                }
+                // Which of those positions Vault finds a card at, asked of Vault itself: with a card in
+                // just that slot, does its lookup find it? (An arcane slot is never found by a position
+                // worked out from x and y, so an arcane card never counts for a neighbour type.)
+                java.util.Map<CardPos, Integer> found = new IdentityHashMap<>();
+                for (int slot = 0; slot < slots; slot++) {
+                    int kind = -1;
+                    for (int k = 0; k < kinds && kind < 0; k++) {
+                        if (this.problem.allowed(slot, k)) {
+                            kind = k;
+                        }
+                    }
+                    if (kind < 0) {
+                        // No card of yours may go here: it is always empty, so it never counts.
+                        continue;
+                    }
+                    int[] one = empty.clone();
+                    one[slot] = kind;
+                    this.place(one);
+                    for (List<Set<CardPos>> perSlot : raw) {
+                        for (Set<CardPos> set : perSlot) {
+                            for (CardPos pos : set) {
+                                if (pos.x == this.positions[slot].x && pos.y == this.positions[slot].y && this.deck.getCard(pos).isPresent()) {
+                                    found.put(pos, slot);
+                                }
+                            }
+                        }
+                    }
+                }
+                this.place(empty);
                 int[][][] near = new int[types.length][slots][];
                 for (int t = 0; t < types.length; t++) {
                     for (int slot = 0; slot < slots; slot++) {
-                        near[t][slot] = this.slotIndexes(types[t].get(this.positions[slot], this.deck));
+                        near[t][slot] = raw.get(t).get(slot).stream().filter(found::containsKey).mapToInt(found::get).toArray();
                     }
                 }
                 vhdeckopt.search.FastScorer.Entry[][] entries = new vhdeckopt.search.FastScorer.Entry[kinds][];
@@ -2042,19 +2079,6 @@ public final class VaultAdapter {
                 }
             }
             return new vhdeckopt.search.FastScorer.Filter(slotsAround, match);
-        }
-
-        private int[] slotIndexes(Set<CardPos> positions) {
-            List<Integer> out = new ArrayList<>();
-            for (CardPos pos : positions) {
-                for (int slot = 0; slot < this.positions.length; slot++) {
-                    if (this.positions[slot].x == pos.x && this.positions[slot].y == pos.y) {
-                        out.add(slot);
-                        break;
-                    }
-                }
-            }
-            return out.stream().mapToInt(Integer::intValue).toArray();
         }
 
         /**

@@ -256,7 +256,7 @@ final class SpeedTest {
                         } else {
                             // Checked against Vault before it is trusted: every numeric total, the deck as it is and random layouts.
                             SpeedRun.Check check = SpeedRun.check(job.problem, job.evaluator::totals, job.fast,
-                                job.evaluator.numericAttributes(), 200, SEED);
+                                job.evaluator.numericAttributes(), CHECK_LAYOUTS, SEED);
                             String diff = String.format(Locale.ROOT, "%.1e", check.maxDiff());
                             if (!check.ok()) {
                                 note = "not run: differs from Vault by " + diff + " in "
@@ -409,6 +409,12 @@ final class SpeedTest {
     }
 
     static final String CHECK_FILE = "vhdeckopt-fastcheck.txt";
+    /**
+     * Random layouts the fast scorer is checked on per deck (plus the deck as
+     * it is). Vault scores them in a few milliseconds each hundred, so many
+     * cost little and catch rare arrangements.
+     */
+    static final int CHECK_LAYOUTS = 2000;
 
     /** Writes where the fast scorer and Vault part ways on the check's worst layout, card by card. Test thread. */
     private void report(Job job, SpeedRun.Check check) {
