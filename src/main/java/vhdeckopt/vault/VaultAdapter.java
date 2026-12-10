@@ -1997,7 +1997,8 @@ public final class VaultAdapter {
         /**
          * The deck's cores for the fast scorer, in the deck's order, or null with
          * the reason in why for a core it does not know. A Global or slot core
-         * (and a dummy one) does not depend on the rest of the layout: its value
+         * (a dummy one, and the resource ones: Bounty, Resource Double, Resource
+         * Requirement) does not depend on the rest of the layout: its value
          * for each kind in each slot is read from Vault. The count cores are
          * worked out per layout (FastScorer.multiplier), from what is recorded
          * here about each kind, as Vault's own code reads it.
@@ -2013,7 +2014,10 @@ public final class VaultAdapter {
                     cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.COLOURS, modifier.getModifierValue(), null);
                 } else if (modifier instanceof NonFoilEfficiencyDeckModifier) {
                     cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.NON_FOIL, modifier.getModifierValue(), null);
-                } else if (modifier instanceof GlobalDeckModifier || modifier instanceof ISlotModifier || modifier instanceof DummyDeckModifier) {
+                } else if (modifier instanceof GlobalDeckModifier || modifier instanceof ISlotModifier || modifier instanceof DummyDeckModifier
+                    || modifier instanceof BountyDeckModifier || modifier instanceof ResourceDoubleDeckModifier
+                    || modifier instanceof ResourceRequirementDeckModifier) {
+                    // The resource cores give every card 1 (from the jar): they change no stat. Read from Vault all the same.
                     float[][] table = new float[slots][kinds];
                     for (int slot = 0; slot < slots; slot++) {
                         for (int kind = 0; kind < kinds; kind++) {
