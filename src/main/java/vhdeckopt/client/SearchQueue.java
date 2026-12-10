@@ -87,6 +87,21 @@ final class SearchQueue {
         /** How far the running quick pass has got, 0 to 1. */
         volatile double quickPart;
 
+        /**
+         * The fast scorer for this deck (built when the deck is read), or null
+         * when it is off or cannot do this deck (fastWhy says why).
+         */
+        volatile vhdeckopt.search.FastScorer fast;
+        volatile String fastWhy = "";
+        /** FAST_UNCHECKED until a search thread has checked it against Vault, then FAST_OK or FAST_FAILED. */
+        volatile int fastState = FAST_UNCHECKED;
+        final Object fastLock = new Object();
+
+        /** Whether this deck's searches score with the fast scorer. */
+        boolean usesFast() {
+            return this.fast != null && this.fastState == FAST_OK;
+        }
+
         Deck(int index, VaultAdapter.DeckChoice choice) {
             this.index = index;
             this.choice = choice;
@@ -132,6 +147,16 @@ final class SearchQueue {
     private record Unit(Deck deck, boolean full, int restart, VaultAdapter.Evaluator evaluator, Problem problem, int generation) {
     }
 
+    static final int FAST_UNCHECKED = 0;
+    static final int FAST_OK = 1;
+    static final int FAST_FAILED = 2;
+    /**
+     * Random layouts the fast scorer is checked on per deck in a real search
+     * (the speed tests use 2000): a few hundredths of a second of Vault's time.
+     * The layouts each run ends on are checked too (see run).
+     */
+    private static final int FAST_CHECK_LAYOUTS = 300;
+
     /**
      * Set while the dev speed tests run: every queue's search threads stop
      * their runs (to run again later) and take no new work, so the timings are
@@ -160,6 +185,9 @@ final class SearchQueue {
     private final int iterations;
     private final int restarts;
     private final int quickIterations;
+    /** Build and use the fast scorer (Weights.fastScorer), and the steps multiplier with it. */
+    private final boolean useFast;
+    private final int fastSteps;
     private final boolean useOtherDecks;
     /** Every deck gets a full search without being picked, previews too (the Best column's squares). */
     private final boolean fullForAll;
@@ -207,6 +235,8 @@ final class SearchQueue {
         this.iterations = weights.iterations;
         this.restarts = weights.restartCount();
         this.quickIterations = weights.quickIterations;
+        this.useFast = weights.fastScorer;
+        this.fastSteps = weights.fastSteps;
         this.useOtherDecks = weights.useOtherDecks;
         for (int i = 0; i < choices.size(); i++) {
             this.decks.add(new Deck(i, choices.get(i)));
@@ -262,7 +292,8 @@ final class SearchQueue {
         BestLog.add(new BestLog.Entry(this.session, this.sinceBegin(), full ? "full" : "quick", what(deck), deck.choice.label(),
             deck.problem.slotCount(), deck.problem.kindCount(), cores, full ? this.restarts : 1,
             full ? this.iterations : this.quickIterations, wallMs, workMs, wastedMs,
-            results == null || results.isEmpty() ? Double.NaN : results.get(0).score(), agreed, this.threads.size(), 0));
+            results == null || results.isEmpty() ? Double.NaN : results.get(0).score(), agreed, this.threads.size(), 0,
+            deck.usesFast() ? "fast x" + this.fastSteps : "vault" + (deck.fastWhy.isEmpty() ? "" : ": " + deck.fastWhy)));
     }
 
     /** Runs per full search. */
@@ -327,6 +358,14 @@ final class SearchQueue {
                 return;
             }
             deck.viewEvaluator = problem.newEvaluator();
+            if (this.useFast) {
+                // Built here (it reads the cards through Vault's code: client thread), checked on a search thread.
+                StringBuilder why = new StringBuilder();
+                deck.fast = problem.newEvaluator().fastScorer(why);
+                deck.fastWhy = deck.fast == null ? why.toString() : "";
+            } else {
+                deck.fastWhy = "fast scorer off";
+            }
             deck.problem = problem;
             this.prepare(deck, weights);
             synchronized (this) {
@@ -844,9 +883,23 @@ final class SearchQueue {
                 }
             };
             // A quick run gets one clean-up pass; on a big deck the full clean-up costs more than the run.
-            result = Annealer.restart(unit.problem, unit.full ? this.iterations : this.quickIterations,
-                unit.full ? Integer.MAX_VALUE : 1, unit.restart,
+            // The fast scorer once it has been checked against Vault for this deck, with more steps for the time it saves.
+            Problem searchWith = this.fastProblem(unit);
+            int steps = unit.full ? this.iterations : this.quickIterations;
+            if (searchWith != unit.problem) {
+                steps *= this.fastSteps;
+            }
+            result = Annealer.restart(searchWith, steps, unit.full ? Integer.MAX_VALUE : 1, unit.restart,
                 this.seed + 104729L * deck.index, stop, progress);
+            if (searchWith != unit.problem && result != null && !this.stale(unit) && !gaveWay[0] && !heldOut[0]) {
+                // The layout this run ended on, scored both ways: should they ever part, this deck goes back to Vault.
+                double mine = searchWith.score(result.layout());
+                double vault = unit.problem.score(result.layout());
+                if (Math.abs(mine - vault) > vhdeckopt.search.SpeedRun.TOLERANCE * Math.max(1.0, Math.abs(vault))) {
+                    deck.fastState = FAST_FAILED;
+                    deck.fastWhy = "differed from Vault on a layout found";
+                }
+            }
             if (!unit.full && !this.stale(unit) && !gaveWay[0] && !heldOut[0]) {
                 merged = Annealer.merge(unit.problem, List.of(result));
             }
@@ -929,6 +982,37 @@ final class SearchQueue {
         }
         RUNNING.decrementAndGet();
         return gaveWay[0];
+    }
+
+    /**
+     * The Problem a unit searches with: the deck's fast scorer if it has one
+     * and it matches Vault (checked here, once per deck, by the first thread
+     * to need it; the others wait the few hundredths of a second), else
+     * Vault's own scoring (unit.problem). The results are always scored by
+     * Vault when merged.
+     */
+    private Problem fastProblem(Unit unit) {
+        Deck deck = unit.deck;
+        vhdeckopt.search.FastScorer fast = deck.fast;
+        if (fast == null || deck.scoring == null) {
+            return unit.problem;
+        }
+        synchronized (deck.fastLock) {
+            if (deck.fastState == FAST_UNCHECKED) {
+                try {
+                    vhdeckopt.search.SpeedRun.Check check = vhdeckopt.search.SpeedRun.check(unit.problem, unit.evaluator::totals,
+                        fast, unit.evaluator.numericAttributes(), FAST_CHECK_LAYOUTS, this.seed + deck.index);
+                    deck.fastState = check.ok() ? FAST_OK : FAST_FAILED;
+                    if (!check.ok()) {
+                        deck.fastWhy = "differed from Vault in " + deck.problem.attributeKeys().get(check.attribute());
+                    }
+                } catch (RuntimeException e) {
+                    deck.fastState = FAST_FAILED;
+                    deck.fastWhy = "check failed: " + e;
+                }
+            }
+        }
+        return deck.fastState == FAST_OK ? fast.problem(unit.problem, deck.scoring) : unit.problem;
     }
 
     /** Every deck has its quick result, or could not be read. */

@@ -22,11 +22,13 @@ import net.minecraftforge.fml.loading.FMLPaths;
 final class BestLog {
     static final String FILE_NAME = "vhdeckopt-best-log.csv";
     private static final String HEADER = "time,session,since_open_s,search,what,deck,slots,kinds,cores,runs,steps,"
-        + "wall_ms,work_ms,wasted_ms,best_score,agreed,threads,mixes";
+        + "wall_ms,work_ms,wasted_ms,best_score,agreed,threads,mixes,scorer";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
     /** Set once a write fails, so a broken file does not cost every search a try. */
     private static boolean failed;
+    /** The file's last header has been checked against this version's. */
+    private static boolean headerChecked;
 
     private BestLog() {
     }
@@ -34,7 +36,7 @@ final class BestLog {
     /** One finished piece of work. Any thread. */
     record Entry(String session, double sinceOpenSeconds, String search, String what, String deck, int slots, int kinds,
                  int cores, int runs, int steps, double wallMs, double workMs, double wastedMs, double bestScore, int agreed,
-                 int threads, int mixes) {
+                 int threads, int mixes, String scorer) {
     }
 
     static synchronized void add(Entry e) {
@@ -45,11 +47,29 @@ final class BestLog {
         List<String> lines = new ArrayList<>();
         if (!Files.exists(path)) {
             lines.add(HEADER);
+        } else if (!headerChecked) {
+            // Lines from an older version have fewer columns: a new block under this version's header.
+            try {
+                String last = null;
+                for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+                    if (line.startsWith("time,")) {
+                        last = line;
+                    }
+                }
+                if (!HEADER.equals(last)) {
+                    lines.add("");
+                    lines.add(HEADER);
+                }
+            } catch (IOException ex) {
+                failed = true;
+                return;
+            }
         }
+        headerChecked = true;
         lines.add(String.join(",", LocalDateTime.now().format(TIME), e.session, number(e.sinceOpenSeconds), e.search,
             e.what, csv(e.deck), String.valueOf(e.slots), String.valueOf(e.kinds), String.valueOf(e.cores),
             String.valueOf(e.runs), String.valueOf(e.steps), number(e.wallMs), number(e.workMs), number(e.wastedMs),
-            number(e.bestScore), String.valueOf(e.agreed), String.valueOf(e.threads), String.valueOf(e.mixes)));
+            number(e.bestScore), String.valueOf(e.agreed), String.valueOf(e.threads), String.valueOf(e.mixes), csv(e.scorer)));
         try {
             Files.write(path, lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException ex) {

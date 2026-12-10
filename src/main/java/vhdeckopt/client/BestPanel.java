@@ -704,7 +704,7 @@ final class BestPanel {
             // Dev: the sort of this type's mixes, on the client thread in slices of SORT_BUDGET per tick.
             BestLog.add(new BestLog.Entry(this.queue.session(), this.queue.sinceBegin(), "sort", "core mixes", hunt.typeLabel,
                 deck.problem.slotCount(), deck.problem.kindCount(), 0, 0, 0, Double.NaN, hunt.sortNanos / 1.0e6, 0.0,
-                Double.NaN, 0, 1, hunt.mixes.size()));
+                Double.NaN, 0, 1, hunt.mixes.size(), "vault"));
         }
     }
 

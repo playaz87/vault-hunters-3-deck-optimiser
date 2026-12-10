@@ -52,6 +52,16 @@ public final class Weights {
      * so more threads only make each run slower), at least one.
      */
     public int threads = 0;
+    /**
+     * Score layouts with the fast scorer: Vault's rules in plain arrays, about
+     * a hundred times quicker, checked against Vault's own scoring for each
+     * deck before it is used (a deck it cannot do, or that does not match,
+     * uses Vault's scoring). Every score shown is still Vault's. Off: Vault
+     * scores every layout, as before 1.1.2.
+     */
+    public boolean fastScorer = true;
+    /** With the fast scorer, steps per run (quick and full) are multiplied by this: the time it saves buys better searches. */
+    public int fastSteps = 10;
 
     /** How many search threads to use. */
     public int threadCount() {
@@ -142,6 +152,7 @@ public final class Weights {
         loaded.quickIterations = Math.max(100, loaded.quickIterations);
         loaded.threads = Math.max(0, loaded.threads);
         loaded.layoutRows = loaded.layoutRows == 5 ? 5 : 3;
+        loaded.fastSteps = Math.max(1, Math.min(100, loaded.fastSteps));
         return loaded;
     }
 

@@ -1138,6 +1138,15 @@ final class OptimizerOverlay {
             } else if (deck.fullRunning()) {
                 font.draw(pose, (int) (deck.fullProgress() * 100) + "%", fullX, ry, 0x9F8FE0);
             }
+            // V: this deck is searched with Vault's own scoring, not the fast scorer.
+            boolean onVault = deck.captured() && (deck.fast == null || deck.fastState == SearchQueue.FAST_FAILED);
+            if (onVault) {
+                font.draw(pose, "V", width - 8 - font.width("V"), ry, ORANGE);
+                if (inside(mouseX, mouseY, width - 8 - font.width("V") - 2, ry - 1, font.width("V") + 4, ROW)) {
+                    tooltip = List.of(new TextComponent("Searched with Vault's own scoring"),
+                        new TextComponent("§7Not the fast scorer: " + deck.fastWhy));
+                }
+            }
             final int index = deck.index;
             this.regions.add(new Region(tableX, ry - 1, width - 8 - tableX, ROW, () -> this.open(index)));
         }
