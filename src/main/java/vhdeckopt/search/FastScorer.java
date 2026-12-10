@@ -187,6 +187,36 @@ public final class FastScorer {
         return out;
     }
 
+    /**
+     * For the check's report: the slots the card in this slot counts for a
+     * stat, each as {filter number, other slot, entries counted there}.
+     */
+    public List<int[]> counted(int[] layout, int slot, int attribute) {
+        List<int[]> out = new ArrayList<>();
+        int kind = layout[slot];
+        if (kind < 0) {
+            return out;
+        }
+        for (Entry entry : this.entries[kind]) {
+            boolean gives = false;
+            for (int a : entry.attrs) {
+                gives |= a == attribute;
+            }
+            if (!gives || entry.filters == null) {
+                continue;
+            }
+            for (int f = 0; f < entry.filters.length; f++) {
+                Filter filter = entry.filters[f];
+                for (int other : filter.around[slot]) {
+                    if (layout[other] >= 0 && filter.match[layout[other]] > 0) {
+                        out.add(new int[]{f, other, filter.match[layout[other]]});
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     /** Whether this stat merges by Vault's own rule rather than by adding. */
     public boolean hasMerger(int attribute) {
         return this.mergers[attribute] != null;

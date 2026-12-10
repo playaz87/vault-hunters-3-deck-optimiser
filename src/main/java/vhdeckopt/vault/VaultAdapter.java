@@ -2110,13 +2110,70 @@ public final class VaultAdapter {
                 plainSum += vaultValue;
                 fastSum += fastValue;
                 boolean differs = Math.abs(vaultValue - fastValue) > 1.0e-6 * Math.max(1.0, Math.abs(vaultValue));
+                List<String> detail = differs ? this.explainCounts(layout, slot, card, attribute, fast) : List.of();
                 out.add((differs ? "DIFFERS " : "        ") + "slot " + pos.x + "," + pos.y
                     + (pos.allowedGroups == null || pos.allowedGroups.isEmpty() ? "" : " " + pos.allowedGroups) + " "
                     + card.getFirstName().getString() + " (tier " + card.getTier() + "): Vault" + vault + " = " + vaultValue
                     + " | fast" + mine + " = " + fastValue);
+                out.addAll(detail);
             }
             out.add("total: Vault " + vaultTotal + " (plain sum of the cards' values " + plainSum + "), fast " + fastSum
                 + (fast.hasMerger(attribute) ? " before its merge rule" : ""));
+            return out;
+        }
+
+        /**
+         * For a card that differs: each filter of its scaler (its neighbour
+         * types and its tier, colour and group tests), the slots Vault's own
+         * code picks for it (CardScaler.getFilteredCards) with the card in
+         * each, and the slots the fast scorer counted.
+         */
+        private List<String> explainCounts(int[] layout, int slot, Card card, int attribute, vhdeckopt.search.FastScorer fast) {
+            List<String> out = new ArrayList<>();
+            CardPos pos = this.positions[slot];
+            try {
+                for (CardEntry entry : card.getEntries()) {
+                    if (entry.getScaler() == null) {
+                        continue;
+                    }
+                    List<?> filters = tierFilters(entry.getScaler(), card.getTier());
+                    if (filters == null) {
+                        out.add("    scaler filters unreadable");
+                        continue;
+                    }
+                    for (int f = 0; f < filters.size(); f++) {
+                        Object filter = filters.get(f);
+                        out.add("    filter " + f + ": neighbours " + field(filter, "neighborFilter") + ", tiers " + field(filter, "tierFilter")
+                            + ", colours " + field(filter, "colorFilter") + ", groups " + field(filter, "groupFilter"));
+                        java.lang.reflect.Method picked = iskallia.vault.core.card.CardScaler.class.getDeclaredMethod("getFilteredCards",
+                            CardPos.class, CardDeck.class, filter.getClass());
+                        picked.setAccessible(true);
+                        StringBuilder vault = new StringBuilder("      Vault's slots:");
+                        for (Object o : (Set<?>) picked.invoke(null, pos, this.deck, filter)) {
+                            CardPos at = (CardPos) o;
+                            Card there = this.deck.getCard(at).orElse(null);
+                            vault.append(" (").append(at.x).append(",").append(at.y)
+                                .append(at.allowedGroups == null || at.allowedGroups.isEmpty() ? "" : " " + at.allowedGroups).append(" ")
+                                .append(there == null ? "empty" : there.getFirstName().getString() + " t" + there.getTier()
+                                    + " colours " + there.getColors() + " groups " + there.getGroups())
+                                .append(")");
+                        }
+                        out.add(vault.toString());
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                out.add("    could not read Vault's filters: " + e);
+            }
+            StringBuilder mine = new StringBuilder("      fast counted:");
+            for (int[] c : fast.counted(layout, slot, attribute)) {
+                CardPos at = this.positions[c[1]];
+                Card there = this.deck.getCard(at).orElse(null);
+                mine.append(" (filter ").append(c[0]).append(": ").append(at.x).append(",").append(at.y).append(" ")
+                    .append(there == null ? "?" : there.getFirstName().getString() + " t" + there.getTier()
+                        + " colours " + there.getColors() + " groups " + there.getGroups())
+                    .append(" x").append(c[2]).append(")");
+            }
+            out.add(mine.toString());
             return out;
         }
 
