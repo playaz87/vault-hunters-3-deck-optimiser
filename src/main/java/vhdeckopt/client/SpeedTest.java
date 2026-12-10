@@ -260,10 +260,15 @@ final class SpeedTest {
                             String diff = String.format(Locale.ROOT, "%.1e", check.maxDiff());
                             if (!check.ok()) {
                                 note = "not run: differs from Vault by " + diff + " in "
-                                    + job.deck.attributeKeys().get(check.attribute());
+                                    + job.deck.attributeKeys().get(check.attribute()) + " (see " + CHECK_FILE + ")";
+                                this.report(job, check);
                             } else {
                                 note = "matched Vault on " + check.layouts() + " layouts (largest difference " + diff + ")";
                                 stats = SpeedRun.run(job.problem, steps, runs, SEED, () -> this.cancelled, variant, job.fastProblem);
+                                if (stats != null && !stats.cancelled()) {
+                                    note += String.format(Locale.ROOT, "; on the layouts found, fast and Vault differ by up to %.1e",
+                                        stats.finalDiff());
+                                }
                             }
                         }
                     } else {
@@ -401,6 +406,27 @@ final class SpeedTest {
     /** The best score found for this row's deck under its settings, in the file or this test; NaN if none. */
     double known(Row row) {
         return this.known.getOrDefault(row.deck + "|" + row.settings, Double.NaN);
+    }
+
+    static final String CHECK_FILE = "vhdeckopt-fastcheck.txt";
+
+    /** Writes where the fast scorer and Vault part ways on the check's worst layout, card by card. Test thread. */
+    private void report(Job job, SpeedRun.Check check) {
+        List<String> lines = new ArrayList<>();
+        lines.add("== " + this.runId + "  " + job.label + "  " + job.deck.attributeKeys().get(check.attribute())
+            + String.format(Locale.ROOT, "  (relative difference %.2e)", check.maxDiff()));
+        try {
+            lines.addAll(job.evaluator.explainStat(check.worstLayout(), check.attribute(), job.fast));
+        } catch (RuntimeException e) {
+            lines.add("could not explain: " + e);
+        }
+        lines.add("");
+        try {
+            Files.write(FMLPaths.CONFIGDIR.get().resolve(CHECK_FILE), lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND);
+        } catch (IOException e) {
+            // The note still says it differed.
+        }
     }
 
     /** The mod's version from its jar, or "dev" when run from the workspace. */

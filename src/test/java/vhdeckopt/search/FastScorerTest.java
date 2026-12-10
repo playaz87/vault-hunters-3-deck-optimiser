@@ -40,6 +40,26 @@ class FastScorerTest {
     }
 
     @Test
+    void mergesWithTheStatsOwnRule() {
+        FastScorer.Entry plain = new FastScorer.Entry(new int[]{0}, new double[]{0.05}, new byte[]{FastScorer.DOUBLE}, null);
+        java.util.function.DoubleBinaryOperator compound = (x, y) -> x + y + x * y;
+        FastScorer scorer = new FastScorer(2, 1, new FastScorer.Entry[][]{{plain}}, new java.util.function.DoubleBinaryOperator[]{compound});
+        double[] out = new double[1];
+        scorer.totals(new int[]{0, 0}, out);
+        assertEquals(0.1025, out[0], 1e-12);
+        // A rule that refuses keeps the values apart, and the total is their sum, as Vault's list is.
+        FastScorer apart = new FastScorer(2, 1, new FastScorer.Entry[][]{{plain}},
+            new java.util.function.DoubleBinaryOperator[]{(x, y) -> Double.NaN});
+        apart.totals(new int[]{0, 0}, out);
+        assertEquals(0.1, out[0], 1e-12);
+        // The same through a Problem (its own working space) and again (the space is cleared each time).
+        Scoring scoring = new Scoring(new double[]{1.0}, new double[]{1.0}, new double[]{Double.NaN});
+        Problem problem = scorer.problem(shape(), scoring);
+        assertEquals(0.1025, problem.score(new int[]{0, 0, -1}), 1e-12);
+        assertEquals(0.1025, problem.score(new int[]{0, 0, -1}), 1e-12);
+    }
+
+    @Test
     void roundsLikeVault() {
         assertEquals(3.0, FastScorer.applied(3.7, FastScorer.INT, 1.0F), 0.0);
         assertEquals((double) (float) 0.1, FastScorer.applied(0.1, FastScorer.FLOAT, 1.0F), 0.0);

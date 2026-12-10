@@ -1867,6 +1867,9 @@ public final class VaultAdapter {
                     }
                 }
                 vhdeckopt.search.FastScorer.Entry[][] entries = new vhdeckopt.search.FastScorer.Entry[kinds][];
+                // Each stat's value type, as its cards give it: the merge rule is tried in that type.
+                byte[] attrTypes = new byte[this.problem.attributeKeys.size()];
+                java.util.Arrays.fill(attrTypes, (byte) -1);
                 for (int kind = 0; kind < kinds; kind++) {
                     Card card = cards[kind];
                     int tier = card.getTier();
@@ -1897,6 +1900,9 @@ public final class VaultAdapter {
                             attrs.add(index);
                             values.add(((Number) value).doubleValue());
                             valueTypes.add(type);
+                            if (attrTypes[index] < 0) {
+                                attrTypes[index] = type;
+                            }
                         }
                         if (attrs.isEmpty()) {
                             continue;
@@ -1936,10 +1942,61 @@ public final class VaultAdapter {
                     }
                     entries[kind] = list.toArray(new vhdeckopt.search.FastScorer.Entry[0]);
                 }
-                return new vhdeckopt.search.FastScorer(slots, this.problem.attributeKeys.size(), entries);
+                java.util.function.DoubleBinaryOperator[] mergers =
+                    new java.util.function.DoubleBinaryOperator[this.problem.attributeKeys.size()];
+                for (Map.Entry<VaultGearAttribute<?>, Integer> stat : this.problem.attributeIndex.entrySet()) {
+                    int index = stat.getValue();
+                    if (attrTypes[index] >= 0) {
+                        mergers[index] = mergerFor(stat.getKey(), attrTypes[index]);
+                    }
+                }
+                return new vhdeckopt.search.FastScorer(slots, this.problem.attributeKeys.size(), entries, mergers);
             } catch (ReflectiveOperationException | RuntimeException e) {
                 why.append("could not read the cards: ").append(e);
                 return null;
+            }
+        }
+
+        /**
+         * How Vault merges two values of this stat (its comparator), for the
+         * fast scorer: null when it just adds them (most stats, kept on the
+         * fast path) or keeps every value apart (no comparator: the total is
+         * their sum all the same); otherwise Vault's own merge, NaN where it
+         * refuses. "Just adds" is found by trying a few pairs.
+         */
+        @SuppressWarnings("unchecked")
+        private static java.util.function.DoubleBinaryOperator mergerFor(VaultGearAttribute<?> attribute, byte type) {
+            iskallia.vault.gear.comparator.VaultGearAttributeComparator<Object> comparator =
+                (iskallia.vault.gear.comparator.VaultGearAttributeComparator<Object>) attribute.getAttributeComparator();
+            if (comparator == null) {
+                return null;
+            }
+            java.util.function.DoubleBinaryOperator merger = (x, y) -> {
+                Object merged = comparator.merge(boxed(x, type), boxed(y, type)).orElse(null);
+                return merged instanceof Number number ? number.doubleValue() : Double.NaN;
+            };
+            double[][] pairs = {{0.05, 0.05}, {3.0, 4.0}, {1.5, 2.25}, {0.3, 0.7}, {-1.0, 2.0}, {12.0, 0.25}};
+            for (double[] pair : pairs) {
+                double got = merger.applyAsDouble(pair[0], pair[1]);
+                double sum = ((Number) boxed(((Number) boxed(pair[0], type)).doubleValue() + ((Number) boxed(pair[1], type)).doubleValue(),
+                    type)).doubleValue();
+                if (Double.isNaN(got) || got != sum) {
+                    return merger;
+                }
+            }
+            return null;
+        }
+
+        private static Object boxed(double value, byte type) {
+            switch (type) {
+                case vhdeckopt.search.FastScorer.FLOAT:
+                    return (float) value;
+                case vhdeckopt.search.FastScorer.INT:
+                    return (int) value;
+                case vhdeckopt.search.FastScorer.LONG:
+                    return (long) value;
+                default:
+                    return value;
             }
         }
 
@@ -1998,6 +2055,69 @@ public final class VaultAdapter {
                 }
             }
             return out.stream().mapToInt(Integer::intValue).toArray();
+        }
+
+        /**
+         * For the fast scorer's check report: card by card, what each slot of
+         * this layout adds to one stat by Vault's own code (each entry's count
+         * from its scaler and the values it gives) against the fast scorer's
+         * count and values; lines that differ are marked. Then the stat's total
+         * both ways, and Vault's total before its merge rule (a plain sum).
+         */
+        public List<String> explainStat(int[] layout, int attribute, vhdeckopt.search.FastScorer fast) {
+            List<String> out = new ArrayList<>();
+            double vaultTotal = this.totals(layout)[attribute];
+            double plainSum = 0.0;
+            double fastSum = 0.0;
+            this.place(layout);
+            for (int slot = 0; slot < layout.length; slot++) {
+                if (layout[slot] < 0) {
+                    continue;
+                }
+                CardPos pos = this.positions[slot];
+                Card card = this.deck.getCard(pos).orElse(null);
+                if (card == null) {
+                    continue;
+                }
+                StringBuilder vault = new StringBuilder();
+                double vaultValue = 0.0;
+                for (CardEntry entry : card.getEntries()) {
+                    int count = entry.getScaler() == null ? 1 : entry.getScaler().getFrequency(card.getTier(), pos, this.deck);
+                    double given = 0.0;
+                    boolean gives = false;
+                    for (VaultGearAttributeInstance<?> instance : entry.getSnapshotAttributes(card.getTier(), pos, this.deck)) {
+                        Integer index = this.problem.attributeIndex.get(instance.getAttribute());
+                        if (index != null && index == attribute) {
+                            given += numeric(instance.getValue());
+                            gives = true;
+                        }
+                    }
+                    if (gives || entry.getModifier() != null && entry.getModifier().getSnapshotAttributes(card.getTier()).stream()
+                        .anyMatch(i -> java.util.Objects.equals(this.problem.attributeIndex.get(i.getAttribute()), attribute))) {
+                        vault.append(" count ").append(count).append(" gives ").append(given);
+                        vaultValue += given;
+                    }
+                }
+                double fastValue = 0.0;
+                StringBuilder mine = new StringBuilder();
+                for (double[] part : fast.explain(layout, slot, attribute)) {
+                    mine.append(" count ").append((int) part[0]).append(" x ").append(part[1]);
+                    fastValue += part[0] * part[1];
+                }
+                if (vault.length() == 0 && mine.length() == 0) {
+                    continue;
+                }
+                plainSum += vaultValue;
+                fastSum += fastValue;
+                boolean differs = Math.abs(vaultValue - fastValue) > 1.0e-6 * Math.max(1.0, Math.abs(vaultValue));
+                out.add((differs ? "DIFFERS " : "        ") + "slot " + pos.x + "," + pos.y
+                    + (pos.allowedGroups == null || pos.allowedGroups.isEmpty() ? "" : " " + pos.allowedGroups) + " "
+                    + card.getFirstName().getString() + " (tier " + card.getTier() + "): Vault" + vault + " = " + vaultValue
+                    + " | fast" + mine + " = " + fastValue);
+            }
+            out.add("total: Vault " + vaultTotal + " (plain sum of the cards' values " + plainSum + "), fast " + fastSum
+                + (fast.hasMerger(attribute) ? " before its merge rule" : ""));
+            return out;
         }
 
         /** Whether attribute i is a number (the fast scorer's check compares those totals). */
