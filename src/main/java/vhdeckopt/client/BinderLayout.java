@@ -30,13 +30,14 @@ import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
  * - the binder's deck slot: 221 to 251 across
  *
  * Our preview marker and Your decks sit at 228 to 250 across (above and
- * under the deck slot), so the group ends at 255.
+ * under the deck slot), and the Active toggle at 254 to 268, so the group
+ * ends at 271.
  */
 final class BinderLayout {
     /** Vault's extent, from the corner point. */
     static final int VAULT_TOP = -18;
     static final int VAULT_BOTTOM = 205;
-    static final int VAULT_RIGHT = 255;
+    static final int VAULT_RIGHT = 271;
     static final int STATS_LEFT = -127;
     static final int STATS_RIGHT = 49;
     static final int STATS_TOP = 115;
@@ -46,14 +47,32 @@ final class BinderLayout {
     static final int PREVIEW_W = STATS_RIGHT - STATS_LEFT;
     static final int PREVIEW_LEFT = STATS_LEFT - GAP - PREVIEW_W;
     static final int PREVIEW_RIGHT = STATS_LEFT - GAP;
+    /**
+     * The bottom of the strip above (stats, layouts), one line for all three
+     * boxes: one unit above the binder's selected page tab, the highest thing in
+     * the row (measured in game at about 17 above the corner point; the tallest
+     * deck's frame starts lower, at 7 above).
+     */
+    static final int STRIP_BOTTOM = -18;
     /** The name line under both stats boxes. */
     static final int NAME_TOP = VAULT_BOTTOM + 2;
     static final int NAME_H = 14;
     static final int GROUP_BOTTOM = NAME_TOP + NAME_H;
 
-    /** The preview marker, above the binder's deck slot. */
-    static final int MARKER_X = 228;
-    static final int MARKER_Y = -15;
+    /**
+     * The preview's tab: the preview tray's top-left corner raised like a folder
+     * tab, where no deck has cards (the 6-tall decks are at most 7 wide, the
+     * 9-wide at most 5 tall, so the first two cells of the top row are always
+     * free). It holds the preview marker in a sunken socket. Clear of the strip
+     * above (1 unit), of a 7-wide deck's frame to its right (3) and of a 9 by 5
+     * deck's frame under the socket (1).
+     */
+    static final int TAB_LEFT = PREVIEW_LEFT - 1;
+    static final int TAB_RIGHT = -274;
+    static final int TAB_TOP = -17;
+    /** The preview marker, in the tab's socket. */
+    static final int MARKER_X = -301;
+    static final int MARKER_Y = -13;
     static final int MARKER_SIZE = 22;
     /**
      * Your decks, under the binder's deck slot and on down beside the inventory:
@@ -61,8 +80,13 @@ final class BinderLayout {
      */
     static final int DECKS_X = 228;
     static final int SLOT_Y = 44;
-    static final int CURIO_Y = 78;
-    static final int INVENTORY_Y = 112;
+    static final int CURIO_Y = 84;
+    static final int INVENTORY_Y = 124;
+    /** The Active toggle, a tall button in the margin right of Your decks. */
+    static final int TOGGLE_X = 254;
+    static final int TOGGLE_W = 14;
+    static final int TOGGLE_TOP = 13;
+    static final int TOGGLE_BOTTOM = VAULT_BOTTOM;
     static final int DECK_SQUARE = 22;
     /** Vault's deck area and stats box, which a picked Curio or inventory deck is drawn over. */
     static final int COVER_TOP = VAULT_TOP;
@@ -88,6 +112,12 @@ final class BinderLayout {
 
     /** The binder screen we slid, if it is still open. */
     private static AbstractContainerScreen<?> placed;
+    /** The binder screen in blind-o mode (GUI scale 4, none of ours but Kenny), if it is still open. */
+    private static AbstractContainerScreen<?> placedBlind;
+    /** Blind-o mode: Vault's binder alone at GUI scale 4. */
+    static final int BLIND_SCALE = 4;
+    /** Vault's own right edge (its deck slot), without our column and toggle. */
+    private static final int VAULT_OWN_RIGHT = 255;
 
     private BinderLayout() {
     }
@@ -106,6 +136,20 @@ final class BinderLayout {
      * layout the binder stays where Vault puts it.
      */
     static void place(AbstractContainerScreen<?> screen) {
+        placedBlind = null;
+        if (ClientHooks.blind()) {
+            // Blind-o mode: Vault's binder alone at GUI scale 4, in the bottom-right corner when it
+            // fits there (else where Vault puts it).
+            placed = null;
+            placedBlind = screen;
+            int left = screen.width - MARGIN - VAULT_OWN_RIGHT;
+            int top = screen.height - JEI_ROW - GROUP_BOTTOM;
+            if (fitsBlind(screen.width, screen.height) && moveTo(screen, left, top)
+                && screen instanceof iskallia.vault.client.gui.framework.screen.AbstractElementContainerScreen<?> elements) {
+                elements.requestLayout();
+            }
+            return;
+        }
         int left = screen.width - MARGIN - VAULT_RIGHT;
         int top = screen.height - JEI_ROW - GROUP_BOTTOM;
         // Written for GUI scale 3 (see ClientHooks.forceScale): at any other scale, the old button only.
@@ -169,22 +213,46 @@ final class BinderLayout {
     /** The binder screen has closed. */
     static void forget() {
         placed = null;
+        placedBlind = null;
+    }
+
+    /** Whether a screen this big (in GUI units) has room for Vault's binder alone, in the corner (blind-o mode). */
+    static boolean fitsBlind(int width, int height) {
+        int left = width - MARGIN - VAULT_OWN_RIGHT;
+        int top = height - JEI_ROW - GROUP_BOTTOM;
+        return left + STATS_LEFT >= MARGIN && top + VAULT_TOP >= MARGIN;
+    }
+
+    /** Whether this screen is the binder in blind-o mode. */
+    static boolean isBlind(AbstractContainerScreen<?> screen) {
+        return screen != null && screen == placedBlind;
+    }
+
+    /** Kenny's square in the JEI row, left of where the old panel's button is: {x, y, size}. */
+    static int[] kenny(AbstractContainerScreen<?> screen) {
+        return new int[]{devX(screen) - 4 - DEV_H, devY(screen), DEV_H};
     }
 
     /** Whether this screen is the binder we slid into the corner. */
     /** The GUI scale everything here is laid out for. */
     static final int BINDER_SCALE = 3;
 
+    /**
+     * The narrowest the Best column may be: its rows wrap and it scrolls, and
+     * the Betterer tab drops under Best when the two do not fit side by side.
+     */
+    static final int BEST_MIN = 104;
+
     /** Whether a screen this big (in GUI units) has room for the whole layout. */
     static boolean fits(int width, int height) {
         int left = width - MARGIN - VAULT_RIGHT;
         int top = height - JEI_ROW - GROUP_BOTTOM;
-        return left + PREVIEW_LEFT >= 120 && top + VAULT_TOP >= 60;
+        return left + PREVIEW_LEFT >= BEST_MIN && top + VAULT_TOP >= 60;
     }
 
     /** The smallest window, in pixels, the layout fits at BINDER_SCALE: {width, height}. */
     static int[] minimumPixels() {
-        int width = 120 - PREVIEW_LEFT + MARGIN + VAULT_RIGHT;
+        int width = BEST_MIN - PREVIEW_LEFT + MARGIN + VAULT_RIGHT;
         int height = 60 - VAULT_TOP + JEI_ROW + GROUP_BOTTOM;
         return new int[]{width * BINDER_SCALE, height * BINDER_SCALE};
     }
@@ -205,11 +273,14 @@ final class BinderLayout {
         int bottom = screen.height - JEI_ROW;
         // The Best column: its content is drawn by BestPanel.
         out.add(new Box(0, 0, previewX - GAP, bottom, null, null, 0xFFFFFFFF, true));
-        out.add(new Box(previewX, 0, screen.width - previewX, top + VAULT_TOP - GAP,
+        out.add(new Box(previewX, 0, screen.width - previewX, top + STRIP_BOTTOM,
             null, null, 0xFFFFFFFF, true));
         // The preview and its name line: drawn by BestPanel when a type is previewed, blank otherwise.
         out.add(new Box(previewX, top + VAULT_TOP, PREVIEW_W, VAULT_BOTTOM - VAULT_TOP, null, null, GOLD, false));
         out.add(new Box(previewX, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, GOLD, false));
+        // The Active toggle, drawn by BestPanel; kept here so a click on it never reaches Vault
+        // (to Vault it is outside its window, where a click drops what the cursor carries).
+        out.add(new Box(left + TOGGLE_X, top + TOGGLE_TOP, TOGGLE_W, TOGGLE_BOTTOM - TOGGLE_TOP, null, null, CYAN, false));
         // The Active deck's label line: drawn by BestPanel, in the Active deck's colour.
         out.add(new Box(left + STATS_LEFT, top + NAME_TOP, PREVIEW_W, NAME_H, null, null, CYAN, false));
         return out;

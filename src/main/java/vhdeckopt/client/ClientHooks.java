@@ -223,6 +223,46 @@ public final class ClientHooks {
     }
 
     /** Each time Vault builds the binder screen (opening, resizing), slide it to the corner. */
+    /** Blind-o mode (Kenny): Vault's binder alone at GUI scale 4. Until the game closes. */
+    private static boolean blind;
+
+    static boolean blind() {
+        return blind;
+    }
+
+    /** Kenny pressed: blind-o mode on or off, the binder laid out again at once at its scale. */
+    static void toggleBlind(AbstractContainerScreen<?> screen) {
+        Minecraft mc = Minecraft.getInstance();
+        com.mojang.blaze3d.platform.Window window = mc.getWindow();
+        int scale = blind ? BinderLayout.BINDER_SCALE : BinderLayout.BLIND_SCALE;
+        if (blind) {
+            int width = (int) Math.ceil(window.getWidth() / (double) scale);
+            int height = (int) Math.ceil(window.getHeight() / (double) scale);
+            if (!BinderLayout.fits(width, height)) {
+                return; // The window has become too small for the optimiser: stay as it is.
+            }
+        }
+        blind = !blind;
+        window.setGuiScale(scale);
+        scaleForced = true;
+        rescaling = true;
+        try {
+            screen.resize(mc, window.getGuiScaledWidth(), window.getGuiScaledHeight());
+        } finally {
+            rescaling = false;
+        }
+    }
+
+    /** Kenny, drawn by us in blind-o mode (in the full layout Best draws him). */
+    private static void drawKenny(PoseStack pose, AbstractContainerScreen<?> screen) {
+        int[] k = BinderLayout.kenny(screen);
+        boolean hover = mouseX >= k[0] && mouseX < k[0] + k[2] && mouseY >= k[1] && mouseY < k[1] + k[2];
+        BestPanel.kennyIcon(pose, k[0], k[1], k[2], hover);
+        if (hover) {
+            screen.renderComponentTooltip(pose, BestPanel.kennyTooltip(), mouseX, mouseY);
+        }
+    }
+
     /** True while the binder screen is drawn at BINDER_SCALE in place of the player's own GUI scale. */
     private static boolean scaleForced;
     /** True while re-laying the screen at the new scale (the nested setup does the placing). */
@@ -254,13 +294,13 @@ public final class ClientHooks {
     private static boolean forceScale(AbstractContainerScreen<?> screen) {
         Minecraft mc = Minecraft.getInstance();
         com.mojang.blaze3d.platform.Window window = mc.getWindow();
-        int scale = BinderLayout.BINDER_SCALE;
+        int scale = blind ? BinderLayout.BLIND_SCALE : BinderLayout.BINDER_SCALE;
         if (window.getGuiScale() == scale) {
             return false;
         }
         int width = (int) Math.ceil(window.getWidth() / (double) scale);
         int height = (int) Math.ceil(window.getHeight() / (double) scale);
-        if (!BinderLayout.fits(width, height)) {
+        if (!blind && !BinderLayout.fits(width, height)) {
             // Too small at 3: the player's scale stays, and the Best button says why.
             return false;
         }
@@ -348,6 +388,11 @@ public final class ClientHooks {
      * the mouse is over. Uses the real mouse, even during the redraw above.
      */
     private static void drawAfterVault(PoseStack pose, AbstractContainerScreen<?> screen) {
+        if (BinderLayout.isBlind(screen)) {
+            // Blind-o mode: none of ours but Kenny, to come back.
+            drawKenny(pose, screen);
+            return;
+        }
         if (BinderLayout.isPlaced(screen)) {
             BEST.renderOver(pose, screen, mouseX, mouseY);
         }
@@ -401,6 +446,16 @@ public final class ClientHooks {
     public static void onMouseClicked(ScreenEvent.MouseClickedEvent.Pre event) {
         AbstractContainerScreen<?> screen = binder(event.getScreen());
         if (screen == null) {
+            return;
+        }
+        if (BinderLayout.isBlind(screen)) {
+            int[] k = BinderLayout.kenny(screen);
+            if (event.getButton() == 0 && event.getMouseX() >= k[0] && event.getMouseX() < k[0] + k[2]
+                && event.getMouseY() >= k[1] && event.getMouseY() < k[1] + k[2]) {
+                OptimizerOverlay.click();
+                toggleBlind(screen);
+                event.setCanceled(true);
+            }
             return;
         }
         if (overlay != null) {

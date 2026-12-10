@@ -54,7 +54,6 @@ final class ActiveStrip {
     private static final int ORANGE = 0xFFA040;
     private static final int GOLD = BinderLayout.GOLD & 0xFFFFFF;
     private static final int ROW = 11;
-    private static final int MAX_LAYOUTS = 3;
     private static final int KEY_ESCAPE = 256;
     private static final int KEY_ENTER = 257;
     private static final int KEY_KEYPAD_ENTER = 335;
@@ -167,6 +166,8 @@ final class ActiveStrip {
         /** The picked row (1 to 3), or 0 for none (the Preview box always has one once it has layouts). */
         int selected;
         int hiddenTies;
+        /** How many of the rows after the first beat the deck as it is (the rest are below it). */
+        int betterCount;
         String error;
         int textFor = -1;
         int textVersion = -1;
@@ -235,6 +236,7 @@ final class ActiveStrip {
             this.shownVersion = deck.version;
             this.views.clear();
             this.hiddenTies = 0;
+            this.betterCount = 0;
             this.error = null;
             if (!this.gold) {
                 ActiveStrip.this.applyArmed = false;
@@ -251,10 +253,24 @@ final class ActiveStrip {
                         int[] layout = result.layout();
                         entries.add(new Shortlist.Entry<>(layout, this.scoring.score(this.evaluator.totals(layout)), changes(layout, now)));
                     }
-                    Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, MAX_LAYOUTS);
-                    this.hiddenTies = outcome.hiddenTies();
-                    for (int[] layout : outcome.better()) {
-                        this.views.add(view(this.evaluator, this.problem, layout));
+                    if (this.gold) {
+                        Shortlist.Outcome<int[]> outcome = Shortlist.of(currentScore, entries, ActiveStrip.this.layoutRows());
+                        this.hiddenTies = outcome.hiddenTies();
+                        for (int[] layout : outcome.better()) {
+                            this.views.add(view(this.evaluator, this.problem, layout));
+                        }
+                    } else {
+                        // Your deck: always layoutRows() rows when found, the better ones first, then the
+                        // closest below yours (to step back to, or compare), as Apply can use any of them.
+                        Shortlist.Filled<int[]> filled = Shortlist.fill(currentScore, entries, ActiveStrip.this.layoutRows());
+                        this.hiddenTies = filled.hiddenTies();
+                        this.betterCount = filled.better().size();
+                        for (int[] layout : filled.better()) {
+                            this.views.add(view(this.evaluator, this.problem, layout));
+                        }
+                        for (int[] layout : filled.worse()) {
+                            this.views.add(view(this.evaluator, this.problem, layout));
+                        }
                     }
                 }
             } catch (RuntimeException e) {
@@ -429,6 +445,17 @@ final class ActiveStrip {
             "Layout #" + box.selected);
     }
 
+    /** How many layouts the Preview and Active boxes list (3 or 5). */
+    private int layoutRows() {
+        return this.owner.weights().layoutRows;
+    }
+
+    /** The number of layouts to list changed: both boxes rebuild their rows. */
+    void layoutRowsChanged() {
+        this.active.shownVersion = -1;
+        this.preview.shownVersion = -1;
+    }
+
     /** Hides the Active layout or plan in the preview spot (a deck type was picked, or the marker clicked). */
     void clearPreview() {
         this.active.selected = 0;
@@ -455,11 +482,15 @@ final class ActiveStrip {
     }
 
     private void pickPreview(int index) {
+        if (index > 0 && index == this.preview.selected && this.owner.goldShown()) {
+            // The shown row again: out of the preview spot, as with an Active layout (still picked, to come back).
+            this.owner.hideGold();
+            return;
+        }
         if (index > 0) {
             this.preview.selected = index;
-            // The preview spot goes back to the gold deck.
-            this.active.selected = 0;
-            this.selectedPlan = -1;
+            // The preview spot goes back to the gold deck, shown again if it was hidden.
+            this.owner.showGold();
         }
     }
 
@@ -665,7 +696,7 @@ final class ActiveStrip {
 
     /** The bottom of the strip, just above Vault's page tabs. */
     private int bottom(AbstractContainerScreen<?> screen) {
-        return screen.getGuiTop() + BinderLayout.VAULT_TOP - BinderLayout.GAP;
+        return screen.getGuiTop() + BinderLayout.STRIP_BOTTOM;
     }
 
     // ---- Drawing ----
@@ -789,7 +820,8 @@ final class ActiveStrip {
                 font.draw(pose, font.plainSubstrByWidth(deck.captureError != null ? deck.captureError : "Reading the deck...", w), x, y, GREY);
             } else {
                 double nowScore = box.nowScore();
-                this.small(pose, font, "gains vs your Active deck (" + OptimizerOverlay.number(nowScore) + ")", x, y, DIM, w);
+                boolean plain = this.owner.activeIndex() < 0;
+                this.small(pose, font, plain ? "scores (no Active deck)" : "gains vs your Active deck (" + OptimizerOverlay.number(nowScore) + ")", x, y, DIM, w);
                 y += 11;
                 // The rest scrolls (mouse wheel), between here and Apply.
                 Scroller list = box.scroller;
@@ -810,7 +842,9 @@ final class ActiveStrip {
                     font.draw(pose, "#" + i, x, ry, WHITE);
                     String scoreText = OptimizerOverlay.number(score);
                     font.draw(pose, scoreText, x + 78 - font.width(scoreText), ry, WHITE);
-                    font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, ry, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                    if (!plain) {
+                        font.draw(pose, (gain >= 0 ? "+" : "") + OptimizerOverlay.number(gain), x + 84, ry, gain > 0 ? GREEN : gain < 0 ? RED : GREY);
+                    }
                     final int index = i;
                     this.regions.add(new Region(x - 2, ry - 1, w + 4, ROW, () -> this.pickPreview(index)));
                     if (hover) {
@@ -889,8 +923,14 @@ final class ActiveStrip {
         SearchQueue queue = this.owner.queue();
         int activeIndex = this.owner.activeIndex();
         if (queue == null || activeIndex < 0) {
-            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : "No deck in the slot, none equipped.", w), x, y, GREY);
-            this.greyApply(pose, font, x, bottom - 24, w, "No Active deck.", mouseX, mouseY);
+            boolean waiting = this.owner.activeWaiting();
+            font.draw(pose, font.plainSubstrByWidth(queue == null ? "Reading the decks..." : waiting ? "The deck in the binder:" : "No Active deck.", w), x, y, GREY);
+            if (waiting) {
+                font.draw(pose, font.plainSubstrByWidth(this.owner.waitingWhen(), w), x, y + 11, GREY);
+            } else if (queue != null) {
+                font.draw(pose, font.plainSubstrByWidth("Click Binder, Equipt or Held Deck.", w), x, y + 11, GREY);
+            }
+            this.greyApply(pose, font, x, bottom - 24, w, this.owner.activeWaiting() ? "Not searched yet: put down what you're carrying." : "No Active deck.", mouseX, mouseY);
             return;
         }
         SearchQueue.Deck deck = queue.deck(activeIndex);
@@ -906,6 +946,13 @@ final class ActiveStrip {
         list.begin(y, bottom - 27);
         double currentScore = box.nowScore();
         for (int i = 0; i < box.views.size(); i++) {
+            if (i == box.betterCount + 1 && deck.full != null) {
+                // The rows below your deck from here.
+                int dy = list.place(ROW);
+                if (dy != Scroller.NONE) {
+                    font.draw(pose, font.plainSubstrByWidth(box.betterCount == 0 ? "Yours is best. Next best:" : "Below yours:", w), x, dy, GREY);
+                }
+            }
             int ry = list.place(ROW);
             if (ry == Scroller.NONE) {
                 continue;
@@ -1131,7 +1178,7 @@ final class ActiveStrip {
         boolean hover = inside(mouseX, mouseY, x, y, w, h);
         double gain = box.scoring.score(target.totals()) - box.nowScore();
         String label = this.applyArmed ? "Confirm: move " + target.changes() + " slots"
-            : "Apply #" + number + " §a+" + OptimizerOverlay.number(gain) + " §7(" + target.changes()
+            : "Apply #" + number + (gain >= 0 ? " §a+" : " §c") + OptimizerOverlay.number(gain) + " §7(" + target.changes()
             + (target.changes() == 1 ? " move)" : " moves)");
         GuiComponent.fill(pose, x, y, x + w, y + h, this.applyArmed ? 0xFFFFC040 : colour);
         GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, hover ? 0xFF4A4E60 : 0xFF3B3E4E);
@@ -1212,13 +1259,13 @@ final class ActiveStrip {
         y += 12;
 
         // The list follows the Active deck's stats, else the preview's (no Active deck).
+        // With neither, any read deck type's stats: the weights can be set before a deck is picked.
         Box main = this.active.ready() ? this.active : this.preview.ready() ? this.preview : null;
-        if (main == null) {
-            font.draw(pose, font.plainSubstrByWidth(this.owner.activeIndex() < 0 && this.owner.selectedIndex() < 0
-                ? "No deck to show stats for." : "Reading your deck...", w), x, y, GREY);
+        VaultAdapter.DeckProblem problem = main != null ? main.problem : this.owner.anyProblem();
+        if (problem == null) {
+            font.draw(pose, font.plainSubstrByWidth("Reading the decks...", w), x, y, GREY);
             return;
         }
-        VaultAdapter.DeckProblem problem = main.problem;
         if (problem != this.orderFor) {
             this.orderFor = problem;
             List<String> keys = problem.attributeKeys();
