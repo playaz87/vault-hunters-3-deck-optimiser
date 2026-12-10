@@ -18,6 +18,14 @@ import java.util.List;
  * entries of the cards in its slots (around the card, or the whole deck)
  * that pass its tier, colour and group tests, and the counts add up.
  *
+ * Cores multiply each value, as Vault's deck does (CardDeck.getModifierValue):
+ * every core's value for the card, multiplied together in float in the
+ * deck's order. A per-card or slot core's value is a table read from Vault
+ * (it does not depend on the rest of the layout); the two count cores are
+ * worked out once per layout: Stat Efficiency, Stat cards x (1 + value x the
+ * deck's different colours); Non-Foil Efficiency, Stat and Evolution cards
+ * x (1 + value x the deck's non-foil cards).
+ *
  * Adding a value to a stat's total is Vault's too: each stat has its own
  * merge rule (the attribute's comparator). Most just add; for the others a
  * merger is given, and values go into a short list the way Vault keeps them:
@@ -39,6 +47,33 @@ public final class FastScorer {
      *               tier, colour and group tests (0 if none or the tier fails)
      */
     public record Filter(int[][] around, int[] match) {
+    }
+
+    /** What sets a core's value for a card. */
+    public static final byte TABLE = 0;
+    public static final byte COLOURS = 1;
+    public static final byte NON_FOIL = 2;
+
+    /**
+     * One core of the deck.
+     *
+     * @param kind  TABLE, COLOURS or NON_FOIL
+     * @param value the core's own value (for COLOURS and NON_FOIL)
+     * @param table for TABLE, its value per slot and kind (from Vault)
+     */
+    public record Core(byte kind, float value, float[][] table) {
+    }
+
+    /**
+     * The deck's cores and what they need to know about each kind.
+     *
+     * @param cores        in the deck's order
+     * @param colours      per kind, its colours as bits (Vault's Card.getColors)
+     * @param stat         per kind, whether it is in the Stat group
+     * @param statOrEvo    per kind, whether it is in the Stat or the Evolution group
+     * @param nonFoil      per kind, whether it counts as a non-foil card (has entries, not in the Foil group)
+     */
+    public record Cores(Core[] cores, long[] colours, boolean[] stat, boolean[] statOrEvo, boolean[] nonFoil) {
     }
 
     /**
@@ -65,16 +100,24 @@ public final class FastScorer {
      */
     private final java.util.function.DoubleBinaryOperator[] mergers;
     private final boolean anyMerger;
+    /** The deck's cores, or null for none. */
+    private final Cores cores;
 
     public FastScorer(int slots, int attributes, Entry[][] entries) {
         this(slots, attributes, entries, new java.util.function.DoubleBinaryOperator[attributes]);
     }
 
     public FastScorer(int slots, int attributes, Entry[][] entries, java.util.function.DoubleBinaryOperator[] mergers) {
+        this(slots, attributes, entries, mergers, null);
+    }
+
+    public FastScorer(int slots, int attributes, Entry[][] entries, java.util.function.DoubleBinaryOperator[] mergers,
+                      Cores cores) {
         this.slots = slots;
         this.attributes = attributes;
         this.entries = entries;
         this.mergers = mergers;
+        this.cores = cores == null || cores.cores.length == 0 ? null : cores;
         boolean any = false;
         for (java.util.function.DoubleBinaryOperator merger : mergers) {
             any |= merger != null;
@@ -107,11 +150,28 @@ public final class FastScorer {
         if (scratch != null) {
             Arrays.fill(scratch.count, 0);
         }
+        // The count cores' counts, once for the whole layout.
+        int colourCount = 0;
+        int nonFoilCount = 0;
+        if (this.cores != null) {
+            long colours = 0L;
+            for (int slot = 0; slot < this.slots; slot++) {
+                int kind = layout[slot];
+                if (kind >= 0) {
+                    colours |= this.cores.colours[kind];
+                    if (this.cores.nonFoil[kind]) {
+                        nonFoilCount++;
+                    }
+                }
+            }
+            colourCount = Long.bitCount(colours);
+        }
         for (int slot = 0; slot < this.slots; slot++) {
             int kind = layout[slot];
             if (kind < 0) {
                 continue;
             }
+            float multiplier = this.cores == null ? 1.0F : this.multiplier(slot, kind, colourCount, nonFoilCount);
             for (Entry entry : this.entries[kind]) {
                 int times;
                 if (entry.filters == null) {
@@ -132,7 +192,7 @@ public final class FastScorer {
                 }
                 for (int i = 0; i < entry.attrs.length; i++) {
                     int a = entry.attrs[i];
-                    double value = applied(entry.values[i], entry.types[i], 1.0F);
+                    double value = applied(entry.values[i], entry.types[i], multiplier);
                     java.util.function.DoubleBinaryOperator merger = this.mergers[a];
                     if (merger == null) {
                         out[a] += times * value;
@@ -237,6 +297,26 @@ public final class FastScorer {
         } else {
             out[a] += value;
         }
+    }
+
+    /** The deck's value for this card here: every core's, multiplied in float in the deck's order. */
+    private float multiplier(int slot, int kind, int colourCount, int nonFoilCount) {
+        float m = 1.0F;
+        for (Core core : this.cores.cores) {
+            switch (core.kind) {
+                case TABLE:
+                    m *= core.table[slot][kind];
+                    break;
+                case COLOURS:
+                    m *= this.cores.stat[kind] && colourCount > 0 && core.value > 0.0F ? 1.0F + core.value * (float) colourCount : 1.0F;
+                    break;
+                default:
+                    m *= this.cores.statOrEvo[kind] && nonFoilCount > 0 && core.value > 0.0F
+                        ? 1.0F + core.value * (float) nonFoilCount : 1.0F;
+                    break;
+            }
+        }
+        return m;
     }
 
     /** A value multiplied as Vault does it (in float), then rounded to its type. */

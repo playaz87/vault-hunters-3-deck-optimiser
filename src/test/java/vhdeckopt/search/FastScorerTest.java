@@ -60,6 +60,32 @@ class FastScorerTest {
     }
 
     @Test
+    void coresMultiplyAsVaultsDo() {
+        // Kind 0: a red Stat card, 1.0; kind 1: a green Stat card, 1.0; kind 2: a red Foil card (not Stat), 1.0.
+        FastScorer.Entry one = new FastScorer.Entry(new int[]{0}, new double[]{1.0}, new byte[]{FastScorer.FLOAT}, null);
+        FastScorer.Entry[][] entries = {{one}, {one}, {one}};
+        long red = 1L;
+        long green = 2L;
+        float[][] table = {{1.5F, 1.5F, 1.0F}, {1.5F, 1.5F, 1.0F}, {1.5F, 1.5F, 1.0F}};
+        FastScorer.Cores cores = new FastScorer.Cores(new FastScorer.Core[]{
+            new FastScorer.Core(FastScorer.COLOURS, 0.1F, null),
+            new FastScorer.Core(FastScorer.NON_FOIL, 0.05F, null),
+            new FastScorer.Core(FastScorer.TABLE, 0.0F, table)},
+            new long[]{red, green, red}, new boolean[]{true, true, false}, new boolean[]{true, true, false},
+            new boolean[]{true, true, false});
+        FastScorer scorer = new FastScorer(3, 1, entries, new java.util.function.DoubleBinaryOperator[1], cores);
+        double[] out = new double[1];
+        scorer.totals(new int[]{0, 1, 2}, out);
+        // Two colours, two non-foil cards: each Stat card 1 x (1 + 0.1 x 2) x (1 + 0.05 x 2) x 1.5, in float; the Foil card 1.
+        float each = 1.0F * (1.0F + 0.1F * 2.0F) * (1.0F + 0.05F * 2.0F) * 1.5F;
+        assertEquals(2.0 * each + 1.0, out[0], 1e-6);
+        // One colour, one non-foil card.
+        scorer.totals(new int[]{0, -1, 2}, out);
+        float alone = 1.0F * (1.0F + 0.1F) * (1.0F + 0.05F) * 1.5F;
+        assertEquals(alone + 1.0, out[0], 1e-6);
+    }
+
+    @Test
     void roundsLikeVault() {
         assertEquals(3.0, FastScorer.applied(3.7, FastScorer.INT, 1.0F), 0.0);
         assertEquals((double) (float) 0.1, FastScorer.applied(0.1, FastScorer.FLOAT, 1.0F), 0.0);

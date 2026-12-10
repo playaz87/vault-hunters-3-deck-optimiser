@@ -1845,10 +1845,6 @@ public final class VaultAdapter {
          */
         public vhdeckopt.search.FastScorer fastScorer(StringBuilder why) {
             try {
-                if (!this.deck.getModifiers().isEmpty()) {
-                    why.append("cores (next patch)");
-                    return null;
-                }
                 int slots = this.problem.slotCount();
                 int kinds = this.problem.kindCount();
                 Card[] cards = new Card[kinds];
@@ -1987,11 +1983,64 @@ public final class VaultAdapter {
                         mergers[index] = mergerFor(stat.getKey(), attrTypes[index]);
                     }
                 }
-                return new vhdeckopt.search.FastScorer(slots, this.problem.attributeKeys.size(), entries, mergers);
+                vhdeckopt.search.FastScorer.Cores cores = this.fastCores(cards, slots, empty, why);
+                if (cores == null) {
+                    return null;
+                }
+                return new vhdeckopt.search.FastScorer(slots, this.problem.attributeKeys.size(), entries, mergers, cores);
             } catch (ReflectiveOperationException | RuntimeException e) {
                 why.append("could not read the cards: ").append(e);
                 return null;
             }
+        }
+
+        /**
+         * The deck's cores for the fast scorer, in the deck's order, or null with
+         * the reason in why for a core it does not know. A Global or slot core
+         * (and a dummy one) does not depend on the rest of the layout: its value
+         * for each kind in each slot is read from Vault. The count cores are
+         * worked out per layout (FastScorer.multiplier), from what is recorded
+         * here about each kind, as Vault's own code reads it.
+         */
+        private vhdeckopt.search.FastScorer.Cores fastCores(Card[] cards, int slots, int[] empty, StringBuilder why) {
+            List<DeckModifier<?>> modifiers = new ArrayList<>(this.deck.getModifiers());
+            int kinds = cards.length;
+            vhdeckopt.search.FastScorer.Core[] cores = new vhdeckopt.search.FastScorer.Core[modifiers.size()];
+            this.place(empty);
+            for (int m = 0; m < cores.length; m++) {
+                DeckModifier<?> modifier = modifiers.get(m);
+                if (modifier instanceof StatEfficiencyDeckModifier) {
+                    cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.COLOURS, modifier.getModifierValue(), null);
+                } else if (modifier instanceof NonFoilEfficiencyDeckModifier) {
+                    cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.NON_FOIL, modifier.getModifierValue(), null);
+                } else if (modifier instanceof GlobalDeckModifier || modifier instanceof ISlotModifier || modifier instanceof DummyDeckModifier) {
+                    float[][] table = new float[slots][kinds];
+                    for (int slot = 0; slot < slots; slot++) {
+                        for (int kind = 0; kind < kinds; kind++) {
+                            table[slot][kind] = this.problem.allowed(slot, kind)
+                                ? modifier.getModifierValue(cards[kind], this.positions[slot], this.deck) : 1.0F;
+                        }
+                    }
+                    cores[m] = new vhdeckopt.search.FastScorer.Core(vhdeckopt.search.FastScorer.TABLE, 0.0F, table);
+                } else {
+                    why.append("a ").append(modifier.getClass().getSimpleName()).append(" core");
+                    return null;
+                }
+            }
+            long[] colours = new long[kinds];
+            boolean[] stat = new boolean[kinds];
+            boolean[] statOrEvo = new boolean[kinds];
+            boolean[] nonFoil = new boolean[kinds];
+            for (int kind = 0; kind < kinds; kind++) {
+                Card card = cards[kind];
+                for (CardEntry.Color colour : card.getColors()) {
+                    colours[kind] |= 1L << colour.ordinal();
+                }
+                stat[kind] = card.getGroups().contains("Stat");
+                statOrEvo[kind] = stat[kind] || card.getGroups().contains("Evolution");
+                nonFoil[kind] = !card.getEntries().isEmpty() && !card.hasGroup("Foil");
+            }
+            return new vhdeckopt.search.FastScorer.Cores(cores, colours, stat, statOrEvo, nonFoil);
         }
 
         /**
