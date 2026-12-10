@@ -36,7 +36,12 @@ public final class SpeedRun {
          * score is Vault's. Run only once the fast scorer has matched Vault's
          * totals on a sample of layouts (see check).
          */
-        FAST("fast");
+        FAST("fast"),
+        /**
+         * The fast scorer with ten times the steps per run: what the time it
+         * saves could buy instead, a search that more often finds the best.
+         */
+        FAST_LONG("fast x10");
 
         private final String id;
 
@@ -99,7 +104,7 @@ public final class SpeedRun {
      */
     public static Stats run(Problem problem, int iterations, int restarts, long seed, BooleanSupplier cancelled, Variant variant,
                             Problem fast) {
-        boolean useFast = variant == Variant.FAST;
+        boolean useFast = variant == Variant.FAST || variant == Variant.FAST_LONG;
         if (useFast && fast == null) {
             throw new IllegalArgumentException("FAST needs the fast scorer's problem");
         }

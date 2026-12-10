@@ -77,7 +77,7 @@ final class SpeedTest {
 
         /** The variants a test of this set runs, the baseline first (the cache is settled: not run). */
         List<SpeedRun.Variant> variants() {
-            return List.of(SpeedRun.Variant.BASELINE, SpeedRun.Variant.FAST);
+            return List.of(SpeedRun.Variant.BASELINE, SpeedRun.Variant.FAST, SpeedRun.Variant.FAST_LONG);
         }
     }
 
@@ -243,6 +243,8 @@ final class SpeedTest {
             outer:
             for (int i = 0; i < jobs.size(); i++) {
                 Job job = jobs.get(i);
+                // The fast scorer is checked once per deck; both fast variants go by it.
+                SpeedRun.Check checked = null;
                 for (SpeedRun.Variant variant : this.variants) {
                     if (this.cancelled) {
                         break outer;
@@ -250,21 +252,28 @@ final class SpeedTest {
                     this.status = "Deck " + (i + 1) + "/" + jobs.size() + " (" + variant.id() + "): " + job.label;
                     String note = "";
                     SpeedRun.Stats stats = null;
-                    if (variant == SpeedRun.Variant.FAST) {
+                    int variantSteps = variant == SpeedRun.Variant.FAST_LONG ? steps * 10 : steps;
+                    if (variant == SpeedRun.Variant.FAST || variant == SpeedRun.Variant.FAST_LONG) {
                         if (job.fast == null) {
                             note = "not run: " + job.why;
                         } else {
                             // Checked against Vault before it is trusted: every numeric total, the deck as it is and random layouts.
-                            SpeedRun.Check check = SpeedRun.check(job.problem, job.evaluator::totals, job.fast,
-                                job.evaluator.numericAttributes(), CHECK_LAYOUTS, SEED);
+                            boolean firstCheck = checked == null;
+                            if (firstCheck) {
+                                checked = SpeedRun.check(job.problem, job.evaluator::totals, job.fast,
+                                    job.evaluator.numericAttributes(), CHECK_LAYOUTS, SEED);
+                            }
+                            SpeedRun.Check check = checked;
                             String diff = String.format(Locale.ROOT, "%.1e", check.maxDiff());
                             if (!check.ok()) {
                                 note = "not run: differs from Vault by " + diff + " in "
                                     + job.deck.attributeKeys().get(check.attribute()) + " (see " + CHECK_FILE + ")";
-                                this.report(job, check);
+                                if (firstCheck) {
+                                    this.report(job, check);
+                                }
                             } else {
                                 note = "matched Vault on " + check.layouts() + " layouts (largest difference " + diff + ")";
-                                stats = SpeedRun.run(job.problem, steps, runs, SEED, () -> this.cancelled, variant, job.fastProblem);
+                                stats = SpeedRun.run(job.problem, variantSteps, runs, SEED, () -> this.cancelled, variant, job.fastProblem);
                                 if (stats != null && !stats.cancelled()) {
                                     note += String.format(Locale.ROOT, "; on the layouts found, fast and Vault differ by up to %.1e",
                                         stats.finalDiff());
@@ -283,7 +292,7 @@ final class SpeedTest {
                     if (stats != null) {
                         this.known.merge(row.deck + "|" + row.settings, stats.bestScore(), Math::max);
                     }
-                    this.write(row, steps, runs);
+                    this.write(row, variantSteps, runs);
                 }
             }
             this.status = this.cancelled ? "Stopped after " + this.rows.size() + "/" + this.total + " runs" : "Done";
