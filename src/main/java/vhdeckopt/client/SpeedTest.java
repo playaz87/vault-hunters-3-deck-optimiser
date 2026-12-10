@@ -43,7 +43,38 @@ final class SpeedTest {
     private record Job(String label, VaultAdapter.DeckProblem deck, Problem problem) {
     }
 
+    /** Which decks a test times. */
+    enum DeckSet {
+        /** The dev panel's previews: an empty deck of each type, no cores (what Best shows). */
+        TYPES("deck types"),
+        /** Your own decks with their cores, and the core trials (each with a core added). */
+        CORES("with cores");
+
+        final String label;
+
+        DeckSet(String label) {
+            this.label = label;
+        }
+
+        boolean includes(SearchQueue.Deck deck) {
+            return this == TYPES ? deck.choice.isPreview() : !deck.choice.isPreview();
+        }
+    }
+
     private static SpeedTest last;
+    /** The set the next test times (picked on the page). */
+    private static volatile DeckSet deckSet = DeckSet.TYPES;
+
+    static DeckSet deckSet() {
+        return deckSet;
+    }
+
+    /** Switches between the two sets; not while a test runs. */
+    static void nextDeckSet() {
+        if (!running()) {
+            deckSet = deckSet == DeckSet.TYPES ? DeckSet.CORES : DeckSet.TYPES;
+        }
+    }
 
     private final List<Row> rows = new CopyOnWriteArrayList<>();
     private final String runId = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
@@ -80,9 +111,9 @@ final class SpeedTest {
     }
 
     /**
-     * Starts a test of the deck types in the dev panel's queue. Client thread:
-     * it makes each deck's evaluator here. Returns a reason when it cannot
-     * start, else null.
+     * Starts a test of the chosen set of decks in the dev panel's queue.
+     * Client thread: it makes each deck's evaluator here. Returns a reason
+     * when it cannot start, else null.
      */
     static String start(SearchQueue queue) {
         if (running()) {
@@ -91,10 +122,11 @@ final class SpeedTest {
         if (queue == null) {
             return "No decks to test.";
         }
+        DeckSet set = deckSet;
         List<SearchQueue.Deck> types = new ArrayList<>();
         int unread = 0;
         for (SearchQueue.Deck deck : List.copyOf(queue.decks())) {
-            if (deck.choice.isPreview()) {
+            if (set.includes(deck)) {
                 types.add(deck);
                 if (!deck.captured() && deck.captureError == null) {
                     unread++;
@@ -102,10 +134,10 @@ final class SpeedTest {
             }
         }
         if (types.isEmpty()) {
-            return "No deck types in the deck list.";
+            return set == DeckSet.TYPES ? "No deck types in the deck list." : "No decks of yours or core trials in the deck list.";
         }
         if (unread > 0) {
-            return "Still reading the decks: " + unread + " deck " + (unread == 1 ? "type" : "types") + " to go. Try again in a moment.";
+            return "Still reading the decks: " + unread + " to go. Try again in a moment.";
         }
         List<Job> jobs = new ArrayList<>();
         for (SearchQueue.Deck deck : types) {
@@ -114,7 +146,7 @@ final class SpeedTest {
             }
         }
         if (jobs.isEmpty()) {
-            return "None of the deck types could be read.";
+            return "None of those decks could be read.";
         }
         SpeedTest test = new SpeedTest(jobs.size() * variants().size());
         last = test;

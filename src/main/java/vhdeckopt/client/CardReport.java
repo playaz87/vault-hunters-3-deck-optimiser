@@ -18,9 +18,18 @@ import vhdeckopt.vault.VaultAdapter;
  * cards) and how much only Vault's own scoring can (Greed and anything we
  * cannot read). Written to config/vhdeckopt-cards.csv, one line per card,
  * and summed on the dev panel's speed page.
+ *
+ * It reports the cores too: every core in your own decks and in the core
+ * trials (the cores you carry or keep by the binder, each tried in your
+ * decks), sorted by what their value for a card depends on
+ * (VaultAdapter.coreShapes). Written to config/vhdeckopt-cores.csv.
  */
 final class CardReport {
     static final String FILE_NAME = "vhdeckopt-cards.csv";
+    static final String CORES_FILE_NAME = "vhdeckopt-cores.csv";
+    /** The core shapes in the order the page lists them. */
+    static final List<String> CORE_SHAPES = List.of(VaultAdapter.CORE_PER_CARD, VaultAdapter.CORE_COUNT, VaultAdapter.CORE_SLOT,
+        VaultAdapter.CORE_RESOURCE, VaultAdapter.CORE_NONE, VaultAdapter.SHAPE_VAULT);
     /** The shapes in the order the page lists them. */
     static final List<String> SHAPES = List.of(VaultAdapter.SHAPE_FIXED, VaultAdapter.SHAPE_COUNT, VaultAdapter.SHAPE_NEIGHBOUR,
         VaultAdapter.SHAPE_VAULT, VaultAdapter.SHAPE_NONE);
@@ -29,16 +38,30 @@ final class CardReport {
     record Line(String name, int tier, int copies, VaultAdapter.CardShape shape) {
     }
 
+    /** One distinct core (same name, kind and value), with the decks it is in. */
+    record Core(VaultAdapter.CoreShape shape, List<String> decks) {
+    }
+
     private static CardReport last;
 
     private final List<Line> lines;
+    private final List<Core> cores;
     /** Per shape: {distinct cards, copies}. */
     private final Map<String, int[]> totals = new LinkedHashMap<>();
+    /** Per core shape: distinct cores. */
+    private final Map<String, Integer> coreTotals = new LinkedHashMap<>();
     private final String error;
 
-    private CardReport(List<Line> lines, String error) {
+    private CardReport(List<Line> lines, List<Core> cores, String error) {
         this.lines = lines;
+        this.cores = cores;
         this.error = error;
+        for (String shape : CORE_SHAPES) {
+            this.coreTotals.put(shape, 0);
+        }
+        for (Core core : cores) {
+            this.coreTotals.merge(core.shape.shape(), 1, Integer::sum);
+        }
         for (String shape : SHAPES) {
             this.totals.put(shape, new int[2]);
         }
@@ -93,14 +116,41 @@ final class CardReport {
             int shape = Integer.compare(SHAPES.indexOf(a.shape.shape()), SHAPES.indexOf(b.shape.shape()));
             return shape != 0 ? shape : a.name.compareToIgnoreCase(b.name);
         });
+        // Cores: your own decks' and the core trials'. A core is listed once, with every deck it is in.
+        Map<String, Core> coresByKey = new LinkedHashMap<>();
+        for (SearchQueue.Deck deck : List.copyOf(queue.decks())) {
+            if (deck.choice.isPreview()) {
+                continue;
+            }
+            for (VaultAdapter.CoreShape shape : VaultAdapter.coreShapes(deck.choice)) {
+                String key = shape.name() + "|" + shape.kind() + "|" + shape.value();
+                coresByKey.computeIfAbsent(key, k -> new Core(shape, new ArrayList<>())).decks.add(deck.choice.label());
+            }
+        }
+        List<Core> cores = new ArrayList<>(coresByKey.values());
+        cores.sort((a, b) -> {
+            int shape = Integer.compare(CORE_SHAPES.indexOf(a.shape.shape()), CORE_SHAPES.indexOf(b.shape.shape()));
+            return shape != 0 ? shape : a.shape.name().compareToIgnoreCase(b.shape.name());
+        });
         String error = null;
         try {
             write(lines);
+            writeCores(cores);
         } catch (IOException e) {
-            error = "Could not write config/" + FILE_NAME + ": " + e.getMessage();
+            error = "Could not write the report files in config/: " + e.getMessage();
         }
-        last = new CardReport(lines, error);
+        last = new CardReport(lines, cores, error);
         return null;
+    }
+
+    private static void writeCores(List<Core> cores) throws IOException {
+        List<String> out = new ArrayList<>();
+        out.add("shape,core,kind,value,decks,in");
+        for (Core core : cores) {
+            out.add(String.join(",", core.shape.shape(), csv(core.shape.name()), core.shape.kind(),
+                String.valueOf(core.shape.value()), String.valueOf(core.decks.size()), csv(String.join("; ", core.decks))));
+        }
+        Files.write(FMLPaths.CONFIGDIR.get().resolve(CORES_FILE_NAME), out, StandardCharsets.UTF_8);
     }
 
     private static void write(List<Line> lines) throws IOException {
@@ -124,6 +174,15 @@ final class CardReport {
 
     int cards() {
         return this.lines.size();
+    }
+
+    /** Distinct cores of this shape. */
+    int coreTotal(String shape) {
+        return this.coreTotals.getOrDefault(shape, 0);
+    }
+
+    int coreCount() {
+        return this.cores.size();
     }
 
     String error() {

@@ -17,7 +17,13 @@ import iskallia.vault.core.card.modifier.card.GearCardModifier;
 import iskallia.vault.core.card.modifier.card.GreedCardModifier;
 import iskallia.vault.core.card.modifier.deck.BountyDeckModifier;
 import iskallia.vault.core.card.modifier.deck.DeckModifier;
+import iskallia.vault.core.card.modifier.deck.DummyDeckModifier;
+import iskallia.vault.core.card.modifier.deck.GlobalDeckModifier;
 import iskallia.vault.core.card.modifier.deck.ISlotModifier;
+import iskallia.vault.core.card.modifier.deck.NonFoilEfficiencyDeckModifier;
+import iskallia.vault.core.card.modifier.deck.ResourceDoubleDeckModifier;
+import iskallia.vault.core.card.modifier.deck.ResourceRequirementDeckModifier;
+import iskallia.vault.core.card.modifier.deck.StatEfficiencyDeckModifier;
 import iskallia.vault.core.random.JavaRandom;
 import iskallia.vault.gear.attribute.VaultGearAttribute;
 import iskallia.vault.gear.attribute.VaultGearAttributeInstance;
@@ -1381,6 +1387,53 @@ public final class VaultAdapter {
         } catch (ReflectiveOperationException | RuntimeException e) {
             return new CardShape(SHAPE_VAULT, "unreadable: " + e, tier);
         }
+    }
+
+    // ---- The dev core report: how each core changes the cards' values ----
+
+    /** Multiplies each card it applies to (by its colour or group) by the same amount, wherever it sits. */
+    public static final String CORE_PER_CARD = "per card";
+    /** Multiplies cards by an amount set by the whole deck (how many colours, how many non-foil cards). */
+    public static final String CORE_COUNT = "count";
+    /** Multiplies the cards in the slots it picked: depends on position (Empyreal). */
+    public static final String CORE_SLOT = "slot";
+    /** Resource cards only (Bounty and the like): no weighted stats. */
+    public static final String CORE_RESOURCE = "resource";
+    /** Does nothing to the cards' values. */
+    public static final String CORE_NONE = "none";
+
+    /**
+     * One core in a deck, for the core report. Vault multiplies each card's
+     * stats by the product of every core's getModifierValue for that card
+     * (CardDeck.getModifierValue), so the shape says what that value depends on.
+     */
+    public record CoreShape(String name, String shape, float value, String kind) {
+    }
+
+    /** The cores in a deck (as it would be searched: a core trial with its core added), each with its shape. Client thread. */
+    public static List<CoreShape> coreShapes(DeckChoice choice) {
+        List<CoreShape> out = new ArrayList<>();
+        try {
+            CardDeck deck = buildDeck(choice);
+            if (deck == null) {
+                return out;
+            }
+            for (DeckModifier<?> modifier : deck.getModifiers()) {
+                String shape = modifier instanceof ISlotModifier ? CORE_SLOT
+                    : modifier instanceof GlobalDeckModifier ? CORE_PER_CARD
+                    : modifier instanceof StatEfficiencyDeckModifier || modifier instanceof NonFoilEfficiencyDeckModifier ? CORE_COUNT
+                    : modifier instanceof BountyDeckModifier || modifier instanceof ResourceDoubleDeckModifier
+                        || modifier instanceof ResourceRequirementDeckModifier ? CORE_RESOURCE
+                    : modifier instanceof DummyDeckModifier ? CORE_NONE
+                    : SHAPE_VAULT;
+                String name = modifier.getName() != null && !modifier.getName().isEmpty() ? modifier.getName()
+                    : modifier.getId() != null ? modifier.getId() : modifier.getClass().getSimpleName();
+                out.add(new CoreShape(name, shape, modifier.getModifierValue(), modifier.getClass().getSimpleName()));
+            }
+        } catch (RuntimeException e) {
+            out.add(new CoreShape("unreadable: " + e, SHAPE_VAULT, Float.NaN, "?"));
+        }
+        return out;
     }
 
     /** A scaler's or condition's filters for this tier (its private filters map, read as Vault does), or null. */

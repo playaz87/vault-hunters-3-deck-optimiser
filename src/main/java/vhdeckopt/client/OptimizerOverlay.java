@@ -1167,9 +1167,8 @@ final class OptimizerOverlay {
             tooltip = running
                 ? List.of(new TextComponent("Stop the test"),
                     new TextComponent("§7The deck it is on is not written. Decks done stay in the file."))
-                : List.of(new TextComponent("Time a full search of every deck type"),
-                    new TextComponent("§7The blue decks in the list: the deck types Best shows. Not your"),
-                    new TextComponent("§7own decks or the core trials. One deck at a time, on one thread,"),
+                : List.of(new TextComponent("Time a full search of every deck in the set"),
+                    new TextComponent("§7Pick the set with the Set button. One deck at a time, on one thread,"),
                     new TextComponent("§7with the same runs and steps as a full search and a fixed seed."),
                     new TextComponent("§7This panel stops searching while it runs, and carries on after."),
                     new TextComponent("§7Closing this panel stops it."),
@@ -1190,11 +1189,12 @@ final class OptimizerOverlay {
         });
         int cardsX = buttonX + 44;
         if (inside(mouseX, mouseY, cardsX, TOP - 3, 44, 14)) {
-            tooltip = List.of(new TextComponent("Sort the deck types' cards by how their value depends on where they sit"),
+            tooltip = List.of(new TextComponent("Sort the cards and cores by what their value depends on"),
                 new TextComponent("§7Fixed: the same anywhere. Count: how many matching cards the whole deck"),
                 new TextComponent("§7holds. Neighbour: matching cards around it (row, column, and so on)."),
                 new TextComponent("§7Vault-only: Greed, or something we cannot read. No stats: resource cards."),
-                new TextComponent("§7One line per card goes to config/" + CardReport.FILE_NAME + "."));
+                new TextComponent("§7Cores: your decks' and the core trials', by what sets their value."),
+                new TextComponent("§7One line each to config/" + CardReport.FILE_NAME + " and " + CardReport.CORES_FILE_NAME + "."));
         }
         this.button(pose, cardsX, TOP - 3, 44, "Cards", mouseX, mouseY, () -> {
             String why = CardReport.make(this.queue);
@@ -1203,6 +1203,18 @@ final class OptimizerOverlay {
                 this.noticeGood = false;
             }
         });
+
+        int setX = cardsX + 48;
+        String setLabel = "Set: " + SpeedTest.deckSet().label;
+        int setW = font.width(setLabel) + 12;
+        if (inside(mouseX, mouseY, setX, TOP - 3, setW, 14)) {
+            tooltip = List.of(new TextComponent("Which decks Run times"),
+                new TextComponent("§7Deck types: an empty deck of each type, no cores (what Best shows)."),
+                new TextComponent("§7With cores: your own decks with their cores, and the core trials"),
+                new TextComponent("§7(each with a core you carry or keep by the binder added)."),
+                new TextComponent("§7Click to switch. Not while a test runs."));
+        }
+        this.button(pose, setX, TOP - 3, setW, setLabel, mouseX, mouseY, SpeedTest::nextDeckSet);
 
         int statusY = TOP + ROW + 3;
         CardReport cards = CardReport.last();
@@ -1218,6 +1230,19 @@ final class OptimizerOverlay {
                     new TextComponent("§7Fixed and count cards are plain maths; neighbour cards need the"),
                     new TextComponent("§7cards around them; Vault-only cards need Vault's own scoring."),
                     new TextComponent("§7Each card is in config/" + CardReport.FILE_NAME + "."));
+            }
+            statusY += ROW;
+            StringBuilder coreLine = new StringBuilder("Cores " + cards.coreCount() + ":");
+            for (String shape : CardReport.CORE_SHAPES) {
+                coreLine.append("  ").append(shape).append(" ").append(cards.coreTotal(shape));
+            }
+            font.draw(pose, font.plainSubstrByWidth(coreLine.toString(), width - 8 - tableX), tableX, statusY, WHITE);
+            if (inside(mouseX, mouseY, tableX, statusY - 1, width - 8 - tableX, ROW)) {
+                tooltip = List.of(new TextComponent("Different cores in your decks and the core trials"),
+                    new TextComponent("§7Per card: the same for a card wherever it sits. Count: set by the"),
+                    new TextComponent("§7whole deck (colours, non-foil cards). Slot: the slots it picked"),
+                    new TextComponent("§7(Empyreal). Resource: resource cards only."),
+                    new TextComponent("§7Each core is in config/" + CardReport.CORES_FILE_NAME + "."));
             }
             statusY += ROW;
             if (cards.error() != null) {
